@@ -1,0 +1,19 @@
+- insert:
+    - id: claude-code-bridge
+      name: '@local/dsh-claude-code-bridge'
+      config:
+        provider: ''
+        model: ''
+        modelAlias: dsh
+        port: 0
+        requestTimeoutMs: 600000
+        maxRequestBodyBytes: 33554432
+        visionMode: auto
+        statusTool: true
+        runTool: true
+        slashCommand: true
+        claudePermissionMode: acceptEdits
+        claudeAllowedTools: Read,Glob,Grep,Edit,Write,Bash
+        claudeMaxTurns: 20
+        runTimeoutMs: 600000
+        claudeNodePath: ''
