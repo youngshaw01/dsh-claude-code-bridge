@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Claude Code model bridge",
+    "description": "Runs a loopback Anthropic Messages bridge so the installed Claude Code CLI uses the model and credentials already configured in DSH. Open the native Claude Code Conversation View inside DSH, keep the desktop header/composer/rightbar, watch the full execution flow live, and continue the saved Claude context in the same DSH Session. File edits and Bash/Git are pre-approved by default. Ask claude_code_status for the terminal launch command, or call claude_code_run. No Anthropic account is required. The bridge listens only on 127.0.0.1, requires a per-run token, and never exports provider credentials."
+  }
+}
