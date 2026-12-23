@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-claude-code-bridge",
-  "version": "0.11.1",
+  "version": "0.11.2",
   "private": true,
   "type": "module",
   "description": "Loopback Anthropic Messages bridge that lets Claude Code use models and credentials already configured in DeepSeek Harness.",
@@ -38,7 +38,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-sidebar-right"
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-api-session-controller"
       ]
     }
   }
