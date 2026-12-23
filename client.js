@@ -411,6 +411,7 @@ window.__ModuleLoader__.load({
       const [follow, setFollow] = React.useState(true)
       const [error, setError] = React.useState('')
       const listRef = React.useRef(null)
+      const scrollContainerRef = React.useRef(null)
       const bufferRef = React.useRef([])
       const bufferBytesRef = React.useRef(0)
       const eventCountRef = React.useRef(0)
@@ -490,9 +491,26 @@ window.__ModuleLoader__.load({
         void start()
         return () => { controller.abort(); source?.close() }
       }, [sessionId, session?.openState])
-      React.useEffect(() => { if (follow && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, [events, follow])
       React.useEffect(() => {
-        const handler = () => { setFollow(true); if (listRef.current) listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }) }
+        const node = listRef.current?.closest('[data-conversation-scroll]')
+        scrollContainerRef.current = node
+        if (!node) return
+        const onScroll = () => setFollow(node.scrollHeight - node.scrollTop - node.clientHeight < 48)
+        node.addEventListener('scroll', onScroll, { passive: true })
+        return () => node.removeEventListener('scroll', onScroll)
+      }, [])
+      const scrollToBottom = () => {
+        const node = scrollContainerRef.current || listRef.current?.closest('[data-conversation-scroll]')
+        setFollow(true)
+        node?.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+      }
+      React.useEffect(() => {
+        if (!follow) return
+        const node = scrollContainerRef.current || listRef.current?.closest('[data-conversation-scroll]')
+        node?.scrollTo({ top: node.scrollHeight, behavior: 'auto' })
+      }, [events, follow])
+      React.useEffect(() => {
+        const handler = () => scrollToBottom()
         globalThis.addEventListener?.('dsh-claude-scroll-bottom', handler)
         return () => globalThis.removeEventListener?.('dsh-claude-scroll-bottom', handler)
       }, [])
@@ -520,10 +538,9 @@ window.__ModuleLoader__.load({
         error ? h('div', { style: { padding: '6px 20px', color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null,
         h('div', {
           ref: listRef,
-          onScroll: event => { const node = event.currentTarget; setFollow(node.scrollHeight - node.scrollTop - node.clientHeight < 48) },
-          style: { flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 20px 24px' },
+          style: { flex: 1, minHeight: 0, padding: '8px 20px 24px' },
         }, h(ClaudeTranscript, { events, t })),
-        !follow ? h('button', { type: 'button', onClick: () => { setFollow(true); if (listRef.current) listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }) }, style: { position: 'absolute', right: 24, bottom: 160, zIndex: 11, padding: '6px 10px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 16px rgba(0,0,0,.12)' } }, t('backToBottom')) : null)
+        !follow ? h('button', { type: 'button', onClick: scrollToBottom, style: { position: 'fixed', right: 24, bottom: 160, zIndex: 11, padding: '6px 10px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 16px rgba(0,0,0,.12)' } }, t('backToBottom')) : null)
     }
 
     function ClaudeChangesTab({ sessionId, t }) {
