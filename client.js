@@ -233,21 +233,59 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    function TurnProcess({ items, running, t }) {
+      const [open, setOpen] = React.useState(running)
+      React.useEffect(() => setOpen(running), [running])
+      const toolCount = items.filter(item => item.kind === 'block' && item.block.type === 'tool_use').length
+      const thinking = items.filter(item => item.kind === 'block' && item.block.type === 'thinking')
+      const tools = items.filter(item => item.kind === 'block' && item.block.type === 'tool_use')
+      const notices = items.filter(item => item.kind === 'event' && !['run_start', 'run_end', 'result'].includes(item.event.type))
+      if (!thinking.length && !tools.length && !notices.length) return null
+      return h('details', { open, onToggle: event => setOpen(event.currentTarget.open), style: { margin: '6px 0 10px', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
+        h('summary', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, padding: '6px 10px', cursor: 'pointer', listStyle: 'none', fontSize: 13 } },
+          h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: running ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-state-success-primary)' } }),
+          h('span', null, t('flow')),
+          toolCount ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${toolCount} ${t('tool')}`) : null,
+          h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, running ? t('running') : t('done'))),
+        h('div', { style: { padding: '0 10px 10px', maxHeight: 420, overflow: 'auto' } },
+          thinking.map(item => h('details', { key: item.key, style: { margin: '4px 0', color: 'var(--dsw-alias-label-secondary)' } }, h('summary', { style: { cursor: 'pointer', fontSize: 12 } }, t('thinking')), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0', fontSize: 12, lineHeight: '20px' } }, item.block.text))),
+          tools.map(item => h(ToolCard, { key: item.key, block: item.block, t })),
+          notices.map(item => h(EventRow, { key: item.key, event: item.event, items, t }))))
+    }
+
     function ClaudeTranscript({ events, t }) {
-      const items = foldRunEvents(events)
-      return h('div', null, items.map(item => {
-        if (item.kind === 'user') {
-          const text = String(item.event.text || '')
-          return h('div', { key: item.key, 'data-claude-turn-seq': item.event.seq, style: { display: 'flex', justifyContent: 'flex-end', padding: '8px 0' } },
-            h('div', { style: { maxWidth: '78%', padding: '10px 16px', borderRadius: 'var(--dsw-radius-xl, 14px)', background: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 14, lineHeight: '22px' } }, `${text.slice(0, 5000)}${text.length > 5000 ? '…' : ''}`))
-        }
-        if (item.kind === 'block') {
-          if (item.block.type === 'text') return h('div', { key: item.key, style: { padding: '8px 0', fontSize: 14, lineHeight: '24px' } }, h(MarkdownText, { text: item.block.text, t }))
-          if (item.block.type === 'thinking') return h('details', { key: item.key, style: { margin: '6px 0', color: 'var(--dsw-alias-label-secondary)' } }, h('summary', { style: { cursor: 'pointer', fontSize: 12 } }, t('thinking')), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0', fontSize: 12, lineHeight: '20px' } }, item.block.text))
-          return h(ToolCard, { key: item.key, block: item.block, t })
-        }
-        return h(EventRow, { key: item.key, event: item.event, items, t })
-      }))
+      const turns = []
+      const prefix = []
+      let current = null
+      for (const event of events) {
+        if (event.type === 'user') {
+          current = { user: event, events: [] }
+          turns.push(current)
+        } else if (current) current.events.push(event)
+        else prefix.push(event)
+      }
+      return h('div', null,
+        prefix.length ? h('div', { style: { padding: '4px 0 12px' } }, foldRunEvents(prefix).map(item => h(EventRow, { key: item.key, event: item.event, items: prefix, t }))) : null,
+        turns.map(turn => {
+          const items = foldRunEvents(turn.events)
+          const text = items.filter(item => item.kind === 'block' && item.block.type === 'text').map(item => item.block.text).join('\n\n')
+          const result = items.find(item => item.kind === 'event' && item.event.type === 'result')?.event
+          const end = items.find(item => item.kind === 'event' && item.event.type === 'run_end')?.event
+          const running = !end
+          const processItems = items.filter(item => item.kind === 'block' ? item.block.type !== 'text' : !['run_start', 'run_end', 'result'].includes(item.event.type))
+          const time = turn.user.time ? new Date(turn.user.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+          return h('section', { key: turn.user.seq, style: { padding: '12px 0 20px', borderTop: turns.indexOf(turn) ? '1px solid var(--dsw-alias-border-l1)' : 'none' } },
+            h('div', { 'data-claude-turn-seq': turn.user.seq, style: { display: 'flex', justifyContent: 'flex-end', padding: '4px 0 8px' } },
+              h('div', { style: { maxWidth: '78%', padding: '10px 16px', borderRadius: 'var(--dsw-radius-xl, 14px)', background: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 14, lineHeight: '22px' } }, `${String(turn.user.text || '').slice(0, 5000)}${String(turn.user.text || '').length > 5000 ? '…' : ''}`),
+              time ? h('span', { style: { alignSelf: 'flex-end', marginLeft: 8, color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } }, time) : null),
+            h(TurnProcess, { items: processItems, running, t }),
+            text ? h('div', { style: { fontSize: 14, lineHeight: '24px' } }, h(MarkdownText, { text, t })) : null,
+            !text && result?.text ? h('div', { style: { fontSize: 14, lineHeight: '24px' } }, h(MarkdownText, { text: result.text, t })) : null,
+            result || end ? h('div', { style: { display: 'flex', gap: 10, marginTop: 10, color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } },
+              processItems.length ? null : h('span', null, running ? t('running') : t('done')),
+              result ? h('span', null, `${result.numTurns || 0} ${t('turns')} · ${((result.durationMs || 0) / 1000).toFixed(1)}s`) : null,
+              end?.usage ? h('span', null, `↑${end.usage.inputTokens || 0} ↓${end.usage.outputTokens || 0}`) : null) : null)
+        }))
     }
 
     function ClaudeComposer({ sessionId, useProjection, useSession, useAccess, t }) {
