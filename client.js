@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
         notice: 'Notice', init: 'Initialized', reset: 'Reset context', empty: 'Select a DSH Session before opening Claude Code.',
         connecting: 'Connecting', stopped: 'Disconnected', resumed: 'Resumed saved Claude context',
         permissionNotice: 'By default, Claude Code can edit files and run Bash/Git with your current user permissions. DSH does not prompt for each tool.',
-        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', readOnly: 'Read only', stop: 'Stop', placeholder: 'Message Claude Code…', commands: 'Commands', attachFile: 'Attach text file', export: 'Export conversation', reset: 'Reset context', model: 'Model', turnRail: 'Conversation turns', preparingTool: 'Preparing tool',
+        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', readOnly: 'Read only', stop: 'Stop', append: 'Append', placeholder: 'Message Claude Code…', commands: 'Commands', attachFile: 'Attach text file', export: 'Export conversation', reset: 'Reset context', model: 'Model', turnRail: 'Conversation turns', preparingTool: 'Preparing tool',
         noChanges: 'No changes yet.', turn: 'turn', turns: 'turns', model: 'Model', session: 'Session',
       },
       zh: {
@@ -27,11 +27,11 @@ window.__ModuleLoader__.load({
         notice: '提示', init: '已初始化', reset: '重置上下文', empty: '请先在 DSH 中选择一个会话，再打开 Claude Code。',
         connecting: '连接中', stopped: '已断开', resumed: '已续接保存的 Claude 上下文',
         permissionNotice: '默认情况下，Claude Code 可编辑文件并运行 Bash/Git，操作以当前用户权限执行；DSH 不逐工具审批。',
-        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', readOnly: '只读', stop: '停止', placeholder: '给 Claude Code 发送消息…', commands: '指令', attachFile: '附加文本文件', export: '导出对话', reset: '重置上下文', model: '模型', turnRail: '对话刻度', preparingTool: '准备工具',
+        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', readOnly: '只读', stop: '停止', append: '追加', placeholder: '给 Claude Code 发送消息…', commands: '指令', attachFile: '附加文本文件', export: '导出对话', reset: '重置上下文', model: '模型', turnRail: '对话刻度', preparingTool: '准备工具',
         noChanges: '暂无变更。', turn: '轮', turns: '轮', model: '模型', session: '会话',
       },
     }
-    const flowEventTypes = ['init', 'message_start', 'block_start', 'text_delta', 'thinking_delta', 'tool_input_delta', 'block_stop', 'message_delta', 'assistant', 'thinking', 'tool_use', 'tool_result', 'notice', 'status', 'retry', 'rate_limit', 'tool_progress', 'permission', 'control_response', 'result', 'error', 'usage']
+    const flowEventTypes = ['init', 'message_start', 'block_start', 'text_delta', 'thinking_delta', 'tool_input_delta', 'block_stop', 'message_delta', 'assistant', 'thinking', 'tool_use', 'tool_result', 'notice', 'status', 'retry', 'rate_limit', 'tool_progress', 'permission', 'control_response', 'result', 'error', 'usage', 'queued']
     const responseError = async (response, fallback) => {
       try { const body = await response.json(); return body.error || fallback } catch { return fallback }
     }
@@ -261,6 +261,8 @@ window.__ModuleLoader__.load({
     function ClaudeTranscript({ events, t }) {
       const turns = []
       const prefix = []
+      const consumedRuns = new Set(events.filter(event => event.type === 'user').map(event => event.runId))
+      const queued = events.filter(event => event.type === 'queued' && !consumedRuns.has(event.runId))
       let current = null
       for (const event of events) {
         if (event.type === 'user') {
@@ -296,7 +298,8 @@ window.__ModuleLoader__.load({
               processItems.length ? null : h('span', null, running ? t('running') : t('done')),
               result ? h('span', null, `${result.numTurns || 0} ${t('turns')} · ${((result.durationMs || 0) / 1000).toFixed(1)}s`) : null,
               end?.usage ? h('span', null, `↑${end.usage.inputTokens || 0} ↓${end.usage.outputTokens || 0}`) : null) : null)
-        }))
+        }),
+        queued.map(event => h('div', { key: `queued-${event.seq}`, style: { display: 'flex', justifyContent: 'flex-end', padding: '8px 0' } }, h('div', { style: { maxWidth: '78%', padding: '10px 16px', borderRadius: 'var(--dsw-radius-xl, 14px)', background: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))', opacity: 0.75 } }, h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, t('append')), String(event.text || '').slice(0, 5000)))))
     }
 
     function ClaudeComposer({ sessionId, useProjection, useSession, useAccess, t, engage }) {
@@ -354,7 +357,7 @@ window.__ModuleLoader__.load({
       }, [sessionId, session?.openState])
       const send = async () => {
         const prompt = draft.trim()
-        if (!prompt || running || sending || canPrompt === false || session?.removed === true || session?.openState !== 'open') return
+        if (!prompt || sending || canPrompt === false || session?.removed === true || session?.openState !== 'open') return
         setSending(true)
         setError('')
         try {
@@ -425,7 +428,7 @@ window.__ModuleLoader__.load({
             onChange: event => setDraft(event.target.value),
             onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) { event.preventDefault(); void send() } },
             placeholder: t('placeholder'),
-            disabled: running || sending || blocked,
+            disabled: sending || blocked,
             rows: 3,
             'aria-label': t('placeholder'),
             style: { width: '100%', resize: 'vertical', border: 0, outline: 'none', background: 'transparent', color: 'var(--dsw-alias-label-primary)', font: '14px/22px inherit', padding: 4 },
@@ -438,7 +441,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { flex: 1 } }),
             h('button', { type: 'button', onClick: () => globalThis.dispatchEvent?.(new Event('dsh-claude-scroll-bottom')), style: controlStyle }, t('backToBottom')),
             running && canCancel !== false ? h('button', { type: 'button', onClick: cancel, style: { padding: '6px 12px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('stop')) : null,
-            h('button', { type: 'button', onClick: () => void send(), disabled: !draft.trim() || running || sending || blocked, style: { width: 34, height: 34, borderRadius: 9, border: 0, background: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)', cursor: draft.trim() && !running && !sending && !blocked ? 'pointer' : 'not-allowed', opacity: draft.trim() && !running && !sending && !blocked ? 1 : 0.5, fontSize: 18 } }, '↑'))),
+            h('button', { type: 'button', onClick: () => void send(), disabled: !draft.trim() || sending || blocked, style: { minWidth: 34, height: 34, padding: running ? '0 10px' : 0, borderRadius: 9, border: 0, background: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)', cursor: draft.trim() && !sending && !blocked ? 'pointer' : 'not-allowed', opacity: draft.trim() && !sending && !blocked ? 1 : 0.5, fontSize: running ? 12 : 18 } }, running ? t('append') : '↑'))),
         commandMenu ? h('div', { style: { position: 'absolute', left: 18, bottom: 58, minWidth: 210, padding: 6, borderRadius: 10, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', boxShadow: '0 8px 24px rgba(0,0,0,.14)' } },
           h('button', { type: 'button', onClick: () => { setCommandMenu(false); fileRef.current?.click() }, style: { ...controlStyle, width: '100%', textAlign: 'left', border: 0 } }, t('attachFile')),
           h('button', { type: 'button', onClick: () => void exportConversation(), style: { ...controlStyle, width: '100%', textAlign: 'left', border: 0 } }, t('export')),
