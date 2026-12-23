@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
         notice: 'Notice', init: 'Initialized', reset: 'Reset context', empty: 'Select a DSH Session before opening Claude Code.',
         connecting: 'Connecting', stopped: 'Disconnected', resumed: 'Resumed saved Claude context',
         permissionNotice: 'By default, Claude Code can edit files and run Bash/Git with your current user permissions. DSH does not prompt for each tool.',
-        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', readOnly: 'Read only', stop: 'Stop', placeholder: 'Message Claude Code…', commands: 'Commands', attachFile: 'Attach text file', export: 'Export conversation', reset: 'Reset context', model: 'Model', turnRail: 'Conversation turns',
+        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', readOnly: 'Read only', stop: 'Stop', placeholder: 'Message Claude Code…', commands: 'Commands', attachFile: 'Attach text file', export: 'Export conversation', reset: 'Reset context', model: 'Model', turnRail: 'Conversation turns', preparingTool: 'Preparing tool',
         noChanges: 'No changes yet.', turn: 'turn', turns: 'turns', model: 'Model', session: 'Session',
       },
       zh: {
@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({
         notice: '提示', init: '已初始化', reset: '重置上下文', empty: '请先在 DSH 中选择一个会话，再打开 Claude Code。',
         connecting: '连接中', stopped: '已断开', resumed: '已续接保存的 Claude 上下文',
         permissionNotice: '默认情况下，Claude Code 可编辑文件并运行 Bash/Git，操作以当前用户权限执行；DSH 不逐工具审批。',
-        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', readOnly: '只读', stop: '停止', placeholder: '给 Claude Code 发送消息…', commands: '指令', attachFile: '附加文本文件', export: '导出对话', reset: '重置上下文', model: '模型', turnRail: '对话刻度',
+        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', readOnly: '只读', stop: '停止', placeholder: '给 Claude Code 发送消息…', commands: '指令', attachFile: '附加文本文件', export: '导出对话', reset: '重置上下文', model: '模型', turnRail: '对话刻度', preparingTool: '准备工具',
         noChanges: '暂无变更。', turn: '轮', turns: '轮', model: '模型', session: '会话',
       },
     }
@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
         const key = `${event.runId || 'run'}:${event.messageId || currentMessageId || 'm'}:${event.index ?? 0}`
         let block = blocks.get(key)
         if (!block) {
-          block = { key, runId: event.runId, type, seq: event.seq, text: '', partialJson: '', closed: false, partialSeen: false }
+          block = { key, runId: event.runId, index: event.index ?? 0, type, seq: event.seq, text: '', partialJson: '', closed: false, partialSeen: false }
           blocks.set(key, block)
           items.push({ key, kind: 'block', block })
         }
@@ -99,7 +99,9 @@ window.__ModuleLoader__.load({
           const block = ensureBlock(event, 'thinking')
           if (!block.partialSeen) block.text = appendBounded('', event.text)
         } else if (event.type === 'tool_use') {
-          const block = ensureBlock(event, 'tool_use')
+          let block = blocks.get(`${event.runId || 'run'}:${event.messageId || currentMessageId || 'm'}:${event.index ?? 0}`)
+          if (!block?.name) block = [...blocks.values()].find(candidate => candidate.type === 'tool_use' && candidate.runId === event.runId && candidate.index === (event.index ?? 0) && !candidate.name) || block
+          if (!block) block = ensureBlock(event, 'tool_use')
           block.id = event.id
           block.name = event.name
           block.input = event.input
@@ -191,10 +193,11 @@ window.__ModuleLoader__.load({
     }
 
     function ToolCard({ block, t }) {
-      const name = block.name || 'tool'
-      const input = block.input !== undefined ? block.input : {}
-      const file = input.file_path || input.path || input.notebook_path || ''
-      const command = input.command || ''
+      const name = block.name || t('preparingTool')
+      const input = block.input !== undefined ? block.input : null
+      const file = input?.file_path || input?.path || input?.notebook_path || ''
+      const command = input?.command || ''
+      const hasInput = input !== null || Boolean(block.partialJson)
       const state = block.result ? (block.result.isError ? 'error' : 'ok') : 'running'
       const summary = file || command || (block.progress ? `${block.progress.elapsedSeconds ?? ''}s` : '')
       const bodyStyle = { margin: '6px 0 0', padding: '10px 12px', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)', maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'var(--dsw-font-markdown-code-block-small, 12px/1.6 monospace)' }
@@ -204,13 +207,15 @@ window.__ModuleLoader__.load({
           h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('tool')} · ${name}`),
           summary ? h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)' } }, summary) : null),
         h('div', { style: { padding: '0 10px 10px' } },
-          name === 'Edit' && (input.old_string !== undefined || input.new_string !== undefined)
+          hasInput && name === 'Edit' && (input?.old_string !== undefined || input?.new_string !== undefined)
             ? h(DiffText, { before: input.old_string, after: input.new_string })
-            : name === 'Write' && input.content !== undefined
+            : hasInput && name === 'Write' && input?.content !== undefined
               ? h('pre', { style: bodyStyle }, String(input.content))
               : command
                 ? h('pre', { style: bodyStyle }, command)
-                : h('pre', { style: bodyStyle }, JSON.stringify(input, null, 2)),
+                : hasInput
+                  ? h('pre', { style: bodyStyle }, input !== null ? JSON.stringify(input, null, 2) : block.partialJson)
+                  : null,
           block.result ? h('div', { style: { marginTop: 6, color: block.result.isError ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)' } }, h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, t('output')), h('pre', { style: bodyStyle }, block.result.content || '')) : null))
     }
 
