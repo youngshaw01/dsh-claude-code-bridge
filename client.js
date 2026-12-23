@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
         notice: 'Notice', init: 'Initialized', reset: 'Reset context', empty: 'Select a DSH Session before opening Claude Code.',
         connecting: 'Connecting', stopped: 'Disconnected', resumed: 'Resumed saved Claude context',
         permissionNotice: 'By default, Claude Code can edit files and run Bash/Git with your current user permissions. DSH does not prompt for each tool.',
-        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', readOnly: 'Read only', stop: 'Stop', placeholder: 'Message Claude Code…', commands: 'Commands', attachFile: 'Attach text file', export: 'Export conversation', reset: 'Reset context', model: 'Model',
+        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', readOnly: 'Read only', stop: 'Stop', placeholder: 'Message Claude Code…', commands: 'Commands', attachFile: 'Attach text file', export: 'Export conversation', reset: 'Reset context', model: 'Model', turnRail: 'Conversation turns',
         noChanges: 'No changes yet.', turn: 'turn', turns: 'turns', model: 'Model', session: 'Session',
       },
       zh: {
@@ -27,7 +27,7 @@ window.__ModuleLoader__.load({
         notice: '提示', init: '已初始化', reset: '重置上下文', empty: '请先在 DSH 中选择一个会话，再打开 Claude Code。',
         connecting: '连接中', stopped: '已断开', resumed: '已续接保存的 Claude 上下文',
         permissionNotice: '默认情况下，Claude Code 可编辑文件并运行 Bash/Git，操作以当前用户权限执行；DSH 不逐工具审批。',
-        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', readOnly: '只读', stop: '停止', placeholder: '给 Claude Code 发送消息…', commands: '指令', attachFile: '附加文本文件', export: '导出对话', reset: '重置上下文', model: '模型',
+        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', readOnly: '只读', stop: '停止', placeholder: '给 Claude Code 发送消息…', commands: '指令', attachFile: '附加文本文件', export: '导出对话', reset: '重置上下文', model: '模型', turnRail: '对话刻度',
         noChanges: '暂无变更。', turn: '轮', turns: '轮', model: '模型', session: '会话',
       },
     }
@@ -238,7 +238,7 @@ window.__ModuleLoader__.load({
       return h('div', null, items.map(item => {
         if (item.kind === 'user') {
           const text = String(item.event.text || '')
-          return h('div', { key: item.key, style: { display: 'flex', justifyContent: 'flex-end', padding: '8px 0' } },
+          return h('div', { key: item.key, 'data-claude-turn-seq': item.event.seq, style: { display: 'flex', justifyContent: 'flex-end', padding: '8px 0' } },
             h('div', { style: { maxWidth: '78%', padding: '10px 16px', borderRadius: 'var(--dsw-radius-xl, 14px)', background: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 14, lineHeight: '22px' } }, `${text.slice(0, 5000)}${text.length > 5000 ? '…' : ''}`))
         }
         if (item.kind === 'block') {
@@ -398,6 +398,62 @@ window.__ModuleLoader__.load({
         error ? h('div', { style: { marginTop: 6, color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null)
     }
 
+    function ClaudeTurnRail({ events, t }) {
+      const items = events.filter(event => event.type === 'user')
+      const [activeSeq, setActiveSeq] = React.useState(null)
+      const [previewSeq, setPreviewSeq] = React.useState(null)
+      const railRef = React.useRef(null)
+      React.useEffect(() => {
+        const scroller = document.querySelector('[data-conversation-scroll]')
+        if (!scroller) return
+        const update = () => {
+          const top = scroller.getBoundingClientRect().top + 120
+          let active = null
+          for (const event of items) {
+            const node = document.querySelector(`[data-claude-turn-seq="${event.seq}"]`)
+            if (node && node.getBoundingClientRect().top <= top) active = event.seq
+          }
+          setActiveSeq(active)
+        }
+        update()
+        scroller.addEventListener('scroll', update, { passive: true })
+        return () => scroller.removeEventListener('scroll', update)
+      }, [events])
+      React.useEffect(() => {
+        const rail = railRef.current
+        if (!rail || activeSeq === null) return
+        const index = items.findIndex(event => event.seq === activeSeq)
+        if (index < 0) return
+        const center = index * 10 + 5
+        if (center < rail.scrollTop + 24 || center > rail.scrollTop + rail.clientHeight - 24) rail.scrollTo({ top: center - rail.clientHeight / 2, behavior: 'smooth' })
+      }, [activeSeq, items.length])
+      if (items.length < 2) return null
+      const preview = items.find(event => event.seq === previewSeq)
+      const navigate = seq => {
+        const node = document.querySelector(`[data-claude-turn-seq="${seq}"]`)
+        const scroller = document.querySelector('[data-conversation-scroll]')
+        if (!node || !scroller) return
+        const top = node.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 80
+        scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+      }
+      return h('div', { style: { position: 'sticky', top: 0, left: 0, zIndex: 7, width: 40, height: 0, pointerEvents: 'none' } },
+        h('nav', { 'aria-label': t('turnRail'), style: { position: 'absolute', top: '50vh', left: 12, width: 28, maxHeight: 'min(420px, calc(100vh - 220px))', transform: 'translateY(-50%)', pointerEvents: 'auto' } },
+          h('div', { ref: railRef, style: { position: 'relative', maxHeight: 'inherit', overflowY: 'auto', overscrollBehavior: 'contain', scrollbarWidth: 'none' } },
+            h('div', { style: { position: 'relative', height: items.length * 10 } }, items.map((event, index) => h('button', {
+              key: event.seq,
+              type: 'button',
+              'aria-label': `${t('turn')} ${index + 1}`,
+              'aria-current': event.seq === activeSeq ? 'true' : undefined,
+              onClick: () => navigate(event.seq),
+              onPointerEnter: () => setPreviewSeq(event.seq),
+              onPointerLeave: () => setPreviewSeq(null),
+              onFocus: () => setPreviewSeq(event.seq),
+              onBlur: () => setPreviewSeq(null),
+              style: { position: 'absolute', top: index * 10, left: 0, width: 28, height: 10, padding: 0, border: 0, background: 'transparent', cursor: 'pointer' },
+            }, h('span', { style: { position: 'absolute', top: 4, left: 0, width: event.seq === activeSeq ? 24 : 16, height: 2, borderRadius: 2, background: event.seq === activeSeq ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l4, var(--dsw-alias-border-l1))', transition: 'width 140ms ease, background-color 140ms ease' } })))),
+          preview ? h('div', { role: 'tooltip', style: { position: 'absolute', left: 38, top: 0, width: 260, maxHeight: 100, overflow: 'hidden', padding: '10px 12px', borderRadius: 'var(--dsw-radius-lg, 10px)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', boxShadow: '0 8px 24px rgba(0,0,0,.14)', pointerEvents: 'none', fontSize: 12, lineHeight: '18px' } }, String(preview.text || '').slice(0, 180)) : null)))
+    }
+
     function ClaudeConversationView({ sessionId, useInput, inputActions, useSession, useProjection, t, sidebarRight, registerComposer }) {
       const input = useInput(state => state)
       const session = useSession(state => state)
@@ -525,6 +581,7 @@ window.__ModuleLoader__.load({
       const selectedModel = modelSelection?.next
       const usage = [...events].reverse().find(event => event.type === 'usage') || [...events].reverse().find(event => event.type === 'run_end')?.usage
       return h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', isolation: 'isolate', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' } },
+        h(ClaudeTurnRail, { events, t }),
         h('div', { style: { position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px', borderBottom: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-base)' } },
           h('strong', { style: { fontSize: 14 } }, 'Claude Code'),
           h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, selectedModel ? `${selectedModel.provider}/${selectedModel.model}${selectedModel.reasoningEffort ? ` · ${selectedModel.reasoningEffort}` : ''}` : lastInit?.model || t('model')),
@@ -538,7 +595,7 @@ window.__ModuleLoader__.load({
         error ? h('div', { style: { padding: '6px 20px', color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null,
         h('div', {
           ref: listRef,
-          style: { flex: 1, minHeight: 0, padding: '8px 20px 24px' },
+          style: { flex: 1, minHeight: 0, padding: '8px 20px 24px 56px' },
         }, h(ClaudeTranscript, { events, t })),
         !follow ? h('button', { type: 'button', onClick: scrollToBottom, style: { position: 'fixed', right: 24, bottom: 160, zIndex: 11, padding: '6px 10px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 16px rgba(0,0,0,.12)' } }, t('backToBottom')) : null)
     }
