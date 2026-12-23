@@ -492,7 +492,7 @@ window.__ModuleLoader__.load({
       }, [sessionId, session?.openState])
       React.useEffect(() => { if (follow && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, [events, follow])
       React.useEffect(() => {
-        const handler = () => { setFollow(true); if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }
+        const handler = () => { setFollow(true); if (listRef.current) listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }) }
         globalThis.addEventListener?.('dsh-claude-scroll-bottom', handler)
         return () => globalThis.removeEventListener?.('dsh-claude-scroll-bottom', handler)
       }, [])
@@ -507,7 +507,7 @@ window.__ModuleLoader__.load({
       const selectedModel = modelSelection?.next
       const usage = [...events].reverse().find(event => event.type === 'usage') || [...events].reverse().find(event => event.type === 'run_end')?.usage
       return h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', isolation: 'isolate', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+        h('div', { style: { position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px', borderBottom: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-base)' } },
           h('strong', { style: { fontSize: 14 } }, 'Claude Code'),
           h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, selectedModel ? `${selectedModel.provider}/${selectedModel.model}${selectedModel.reasoningEffort ? ` · ${selectedModel.reasoningEffort}` : ''}` : lastInit?.model || t('model')),
           h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, running ? t('running') : connection === 'live' ? t('live') : connection === 'connecting' ? t('connecting') : t('stopped')),
@@ -523,7 +523,7 @@ window.__ModuleLoader__.load({
           onScroll: event => { const node = event.currentTarget; setFollow(node.scrollHeight - node.scrollTop - node.clientHeight < 48) },
           style: { flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 20px 24px' },
         }, h(ClaudeTranscript, { events, t })),
-        !follow ? h('button', { type: 'button', onClick: () => { setFollow(true); if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, style: { position: 'absolute', right: 24, bottom: 112, padding: '6px 10px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 16px rgba(0,0,0,.12)' } }, t('backToBottom')) : null)
+        !follow ? h('button', { type: 'button', onClick: () => { setFollow(true); if (listRef.current) listRef.current.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' }) }, style: { position: 'absolute', right: 24, bottom: 160, zIndex: 11, padding: '6px 10px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 16px rgba(0,0,0,.12)' } }, t('backToBottom')) : null)
     }
 
     function ClaudeChangesTab({ sessionId, t }) {
