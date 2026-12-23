@@ -18,7 +18,7 @@ test('serves conversation snapshots and accepts web messages', async () => {
       return { register(value) { route = value; return () => {} } }
     },
   }, store, {
-    async startRun(sessionId, prompt) { starts.push({ sessionId, prompt }); return 'r1' },
+    async startRun(sessionId, prompt) { starts.push({ sessionId, prompt }); return { runId: 'r1', queued: prompt === 'queued' } },
     async reset() {},
     async cancel() {},
     async changes(sessionId) { return { sessionId, branch: 'main', files: [], diff: '', stagedDiff: '' } },
@@ -37,6 +37,8 @@ test('serves conversation snapshots and accepts web messages', async () => {
     assert.equal(message.status, 202)
     assert.equal((await message.json()).runId, 'r1')
     assert.deepEqual(starts, [{ sessionId: 's1', prompt: 'hello' }])
+    const queued = await fetch(`${base}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'queued' }) })
+    assert.equal((await queued.json()).queued, true)
     const changes = await fetch(`${base}/changes`)
     assert.equal(changes.status, 200)
     assert.equal((await changes.json()).branch, 'main')
