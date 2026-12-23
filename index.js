@@ -365,7 +365,7 @@ export async function apply(ctx, config) {
       }
     }
   }
-  const runWithConversation = async ({ agent, runId, prompt, cwd, signal, source, onEvent, onStarted, permissionMode }) => {
+  const runWithConversation = async ({ agent, runId, prompt, cwd, signal, source, onEvent, onStarted, onSettled, permissionMode, userPublished }) => {
     if (!agent?.id) return run(prompt, cwd, agent, signal, onEvent)
     const state = sessionStateFor(agent.id)
     if (state.active > 0) throw new Error('A Claude Code task is already running in this DSH Session. Wait for it to finish or reset it.')
@@ -378,7 +378,7 @@ export async function apply(ctx, config) {
     else signal.addEventListener('abort', forwardAbort, { once: true })
     let started = false
     try {
-      await conversationStore.startRun(agent.id, runId, { task: prompt, cwd, source })
+      await conversationStore.startRun(agent.id, runId, { task: prompt, cwd, source, userPublished })
       started = true
       onStarted?.()
       const result = await run(prompt, cwd, agent, signal, event => {
@@ -403,10 +403,14 @@ export async function apply(ctx, config) {
       signal.removeEventListener('abort', forwardAbort)
       runSelections.delete(runId)
       runUsage.delete(runId)
+      onSettled?.()
     }
   }
+  const webQueues = new Map()
+  const activeWebRuns = new Map()
   const resetSession = async sessionId => {
     await authorizeSession(sessionId, 'reset')
+    webQueues.delete(sessionId)
     const state = sessionStateFor(sessionId)
     state.generation++
     for (const controller of state.controllers) controller.abort(new Error('Claude Code context was reset'))
@@ -414,6 +418,7 @@ export async function apply(ctx, config) {
   }
   const cancelSession = async sessionId => {
     await authorizeSession(sessionId, 'cancel')
+    webQueues.delete(sessionId)
     const state = sessionStateFor(sessionId)
     state.generation++
     for (const controller of state.controllers) controller.abort(new Error('Claude Code task cancelled'))
@@ -429,18 +434,51 @@ export async function apply(ctx, config) {
     }
     return agent
   }
-  const startWebRun = async (sessionId, prompt, permissionMode) => {
-    const snapshot = authorizeSession(sessionId, 'messages')
+  const launchWebRun = async (sessionId, item, waitForStarted) => {
     const agent = ctx.get('agents')?.get(sessionId)
-    const boundary = ctx.get('agents')?.turnBoundaryOf(agent.session)
-    if (boundary?.openTurnStartSeq != null) throw new Error('A DSH task is still running in this Session. Wait for it to finish before sending a Claude Code message.')
-    const runId = `web-${randomUUID()}`
+    if (!agent) throw new Error('The selected DSH Session is not live.')
+    activeWebRuns.set(sessionId, item.runId)
     let resolveStarted
     let rejectStarted
     const started = new Promise((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject })
-    void runWithConversation({ agent, runId, prompt, signal: new AbortController().signal, source: 'web', onStarted: resolveStarted, permissionMode }).catch(rejectStarted)
-    await started
-    return runId
+    void runWithConversation({
+      agent,
+      runId: item.runId,
+      prompt: item.prompt,
+      signal: new AbortController().signal,
+      source: 'web',
+      onStarted: resolveStarted,
+      onSettled: () => {
+        if (activeWebRuns.get(sessionId) === item.runId) activeWebRuns.delete(sessionId)
+        void drainWebQueue(sessionId)
+      },
+      permissionMode: item.permissionMode,
+      userPublished: item.userPublished,
+    }).catch(rejectStarted)
+    if (waitForStarted) await started
+    return item.runId
+  }
+  const drainWebQueue = async sessionId => {
+    if (activeWebRuns.has(sessionId)) return
+    const queue = webQueues.get(sessionId)
+    if (!queue?.length) return
+    const item = queue.shift()
+    if (!queue.length) webQueues.delete(sessionId)
+    try { await launchWebRun(sessionId, item, false) } catch {}
+  }
+  const startWebRun = async (sessionId, prompt, permissionMode) => {
+    authorizeSession(sessionId, 'messages')
+    if (activeWebRuns.has(sessionId)) {
+      const runId = `web-${randomUUID()}`
+      const queue = webQueues.get(sessionId) || []
+      queue.push({ runId, prompt, permissionMode, userPublished: false })
+      webQueues.set(sessionId, queue)
+      await conversationStore.publishQueuedUser(sessionId, runId, prompt)
+      return { runId, queued: true }
+    }
+    const runId = `web-${randomUUID()}`
+    await launchWebRun(sessionId, { runId, prompt, permissionMode, userPublished: false }, true)
+    return { runId, queued: false }
   }
   const getChanges = async sessionId => {
     authorizeSession(sessionId, 'changes')
