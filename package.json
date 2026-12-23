@@ -1,0 +1,45 @@
+{
+  "name": "@local/dsh-claude-code-bridge",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "description": "Loopback Anthropic Messages bridge that lets Claude Code use models and credentials already configured in DeepSeek Harness.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "bin": {
+    "dsh-claude-bridge": "./bin/dsh-claude.mjs"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/*.js",
+    "bin/*",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "test/*.test.js"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4",
+    "node": ">=24"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}
