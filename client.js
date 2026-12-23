@@ -1,0 +1,480 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-claude-code-bridge',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const dictionaries = {
+      en: {
+        label: 'Agent', dsh: 'DeepSeek Harness', claude: 'Claude Code', hint: 'Choose which agent handles the next message.',
+        hintClaude: 'Claude Code resumes saved context for this DSH Session. File edits and Bash/Git are pre-approved by default and run with your user permissions; DSH does not prompt for each tool.',
+        running: 'Running', success: 'Completed', failed: 'Failed', task: 'Task', expand: 'Expand', collapse: 'Collapse',
+        flow: 'Execution flow', live: 'Live', reconnecting: 'Reconnecting', done: 'Finished', unavailable: 'Live flow unavailable',
+        follow: 'Follow', unfollow: 'Do not follow', events: 'events', truncated: 'Earlier events were truncated.',
+        thinking: 'Thinking', tool: 'Tool', result: 'Result', error: 'Error', status: 'Status', retry: 'Retry', permission: 'Permission',
+        notice: 'Notice', init: 'Initialized', reset: 'Reset context', empty: 'Select a DSH Session before opening Claude Code.',
+        connecting: 'Connecting', stopped: 'Disconnected', resumed: 'Resumed saved Claude context',
+        permissionNotice: 'By default, Claude Code can edit files and run Bash/Git with your current user permissions. DSH does not prompt for each tool.',
+        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal',
+        noChanges: 'No changes yet.', turn: 'turn', turns: 'turns', model: 'Model', session: 'Session',
+      },
+      zh: {
+        label: '智能体', dsh: 'DeepSeek Harness', claude: 'Claude Code', hint: '选择处理下一条消息的智能体。',
+        hintClaude: 'Claude Code 会续接当前 DSH Session 已保存的上下文；默认允许编辑文件并运行 Bash/Git，操作以当前用户权限执行，DSH 不逐工具审批。',
+        running: '执行中', success: '已完成', failed: '失败', task: '任务', expand: '展开', collapse: '收起',
+        flow: '执行流程', live: '实时', reconnecting: '重连中', done: '已结束', unavailable: '实时流程不可用',
+        follow: '跟随', unfollow: '不跟随', events: '个事件', truncated: '较早事件已截断。',
+        thinking: '思考', tool: '工具', result: '结果', error: '错误', status: '状态', retry: '重试', permission: '权限',
+        notice: '提示', init: '已初始化', reset: '重置上下文', empty: '请先在 DSH 中选择一个会话，再打开 Claude Code。',
+        connecting: '连接中', stopped: '已断开', resumed: '已续接保存的 Claude 上下文',
+        permissionNotice: '默认情况下，Claude Code 可编辑文件并运行 Bash/Git，操作以当前用户权限执行；DSH 不逐工具审批。',
+        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端',
+        noChanges: '暂无变更。', turn: '轮', turns: '轮', model: '模型', session: '会话',
+      },
+    }
+    const flowEventTypes = ['init', 'message_start', 'block_start', 'text_delta', 'thinking_delta', 'tool_input_delta', 'block_stop', 'message_delta', 'assistant', 'thinking', 'tool_use', 'tool_result', 'notice', 'status', 'retry', 'rate_limit', 'tool_progress', 'permission', 'control_response', 'result', 'error']
+    const responseError = async (response, fallback) => {
+      try { const body = await response.json(); return body.error || fallback } catch { return fallback }
+    }
+    const appendBounded = (current, incoming, limit = 200000) => {
+      const combined = String(current || '') + String(incoming || '')
+      return combined.length > limit ? `${combined.slice(0, limit - 1)}…[truncated]` : combined
+    }
+    const capRunEvents = events => {
+      const result = []
+      let bytes = 0
+      for (let index = events.length - 1; index >= 0; index--) {
+        const size = JSON.stringify(events[index]).length
+        if (bytes + size > 4 * 1024 * 1024) break
+        bytes += size
+        result.unshift(events[index])
+      }
+      return { events: result, truncated: result.length < events.length }
+    }
+    const mergeRunEvents = (previous, incoming) => {
+      const map = new Map(previous.map(event => [event.seq, event]))
+      for (const event of incoming) map.set(event.seq, event)
+      return capRunEvents([...map.values()].sort((left, right) => left.seq - right.seq).slice(-5000))
+    }
+
+    function foldRunEvents(events) {
+      const items = []
+      const blocks = new Map()
+      let currentMessageId = null
+      const ensureBlock = (event, type) => {
+        const key = `${event.runId || 'run'}:${event.messageId || currentMessageId || 'm'}:${event.index ?? 0}`
+        let block = blocks.get(key)
+        if (!block) {
+          block = { key, runId: event.runId, type, seq: event.seq, text: '', partialJson: '', closed: false, partialSeen: false }
+          blocks.set(key, block)
+          items.push({ key, kind: 'block', block })
+        }
+        return block
+      }
+      for (const event of events) {
+        if (event.type === 'run_start') {
+          currentMessageId = null
+          items.push({ key: `event-${event.seq}`, kind: 'event', event })
+        } else if (event.type === 'user') {
+          items.push({ key: `event-${event.seq}`, kind: 'user', event })
+        } else if (event.type === 'message_start') {
+          currentMessageId = event.messageId || currentMessageId
+        } else if (event.type === 'block_start') {
+          if (['text', 'thinking', 'tool_use'].includes(event.blockType)) ensureBlock(event, event.blockType)
+        } else if (event.type === 'text_delta') {
+          const block = ensureBlock(event, 'text')
+          block.text = appendBounded(block.text, event.text)
+          block.partialSeen = true
+        } else if (event.type === 'thinking_delta') {
+          const block = ensureBlock(event, 'thinking')
+          block.text = appendBounded(block.text, event.text)
+          block.partialSeen = true
+        } else if (event.type === 'tool_input_delta') {
+          const block = ensureBlock(event, 'tool_use')
+          block.partialJson = appendBounded(block.partialJson, event.partialJson)
+          block.partialSeen = true
+        } else if (event.type === 'assistant') {
+          const block = ensureBlock(event, 'text')
+          if (!block.partialSeen) block.text = appendBounded('', event.text)
+        } else if (event.type === 'thinking') {
+          const block = ensureBlock(event, 'thinking')
+          if (!block.partialSeen) block.text = appendBounded('', event.text)
+        } else if (event.type === 'tool_use') {
+          const block = ensureBlock(event, 'tool_use')
+          block.id = event.id
+          block.name = event.name
+          block.input = event.input
+          block.partialJson = ''
+        } else if (event.type === 'block_stop') {
+          const block = blocks.get(`${event.runId || 'run'}:${event.messageId || currentMessageId || 'm'}:${event.index ?? 0}`)
+          if (block) block.closed = true
+        } else if (event.type === 'tool_result') {
+          let matched = false
+          for (const block of blocks.values()) {
+            if (block.type === 'tool_use' && block.id === event.toolUseId) { block.result = event; matched = true; break }
+          }
+          if (!matched) items.push({ key: `event-${event.seq}`, kind: 'event', event })
+        } else if (event.type === 'tool_progress') {
+          let matched = false
+          for (const block of blocks.values()) {
+            if (block.type === 'tool_use' && block.id === event.toolUseId) { block.progress = event; matched = true; break }
+          }
+          if (!matched) items.push({ key: `event-${event.seq}`, kind: 'event', event })
+        } else if (event.type !== 'message_start' && event.type !== 'message_delta') {
+          items.push({ key: `event-${event.seq}`, kind: 'event', event })
+        }
+      }
+      return items
+    }
+
+    function renderInline(text) {
+      const tokens = String(text || '').split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g)
+      return tokens.map((token, index) => {
+        if (token.startsWith('`') && token.endsWith('`')) return h('code', { key: index, style: { padding: '1px 5px', borderRadius: 5, background: 'var(--dsw-alias-bg-layer-2)', fontFamily: 'var(--dsw-font-markdown-code-block-small, monospace)' } }, token.slice(1, -1))
+        if (token.startsWith('**') && token.endsWith('**')) return h('strong', { key: index }, token.slice(2, -2))
+        const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token)
+        if (link) return h('a', { key: index, href: link[2], target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, link[1])
+        return token
+      })
+    }
+
+    function MarkdownText({ text, t }) {
+      const lines = String(text || '').split('\n')
+      const nodes = []
+      let index = 0
+      while (index < lines.length) {
+        const line = lines[index]
+        if (line.startsWith('```')) {
+          const language = line.slice(3).trim()
+          const code = []
+          index++
+          while (index < lines.length && !lines[index].startsWith('```')) code.push(lines[index++])
+          index++
+          nodes.push(h('div', { key: `code-${index}`, style: { margin: '8px 0', borderRadius: 10, border: '1px solid var(--dsw-alias-border-l1)', overflow: 'hidden', background: 'var(--dsw-alias-bg-layer-2)' } },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', padding: '5px 10px', color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } }, h('span', null, language || 'code'), h('button', { type: 'button', onClick: () => { void navigator.clipboard?.writeText(code.join('\n')) }, style: { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer' } }, t('copy'))),
+            h('pre', { style: { margin: 0, padding: '10px 12px', overflow: 'auto', whiteSpace: 'pre-wrap', font: 'var(--dsw-font-markdown-code-block-small, 12px/1.6 monospace)' } }, code.join('\n'))))
+          continue
+        }
+        const heading = /^(#{1,4})\s+(.+)$/.exec(line)
+        if (heading) {
+          const level = heading[1].length
+          nodes.push(h(`h${Math.min(level + 1, 6)}`, { key: index, style: { margin: '12px 0 6px', fontSize: level === 1 ? 20 : level === 2 ? 17 : 15 } }, renderInline(heading[2])))
+          index++
+          continue
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          const items = []
+          while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) items.push(lines[index++].replace(/^\s*[-*]\s+/, ''))
+          nodes.push(h('ul', { key: `ul-${index}`, style: { margin: '6px 0', paddingLeft: 22 } }, items.map((item, itemIndex) => h('li', { key: itemIndex }, renderInline(item)))))
+          continue
+        }
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = []
+          while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) items.push(lines[index++].replace(/^\s*\d+\.\s+/, ''))
+          nodes.push(h('ol', { key: `ol-${index}`, style: { margin: '6px 0', paddingLeft: 22 } }, items.map((item, itemIndex) => h('li', { key: itemIndex }, renderInline(item)))))
+          continue
+        }
+        if (!line.trim()) { index++; continue }
+        const paragraph = [line]
+        index++
+        while (index < lines.length && lines[index].trim() && !/^(#{1,4})\s+|^\s*[-*]\s+|^\s*\d+\.\s+|```/.test(lines[index])) paragraph.push(lines[index++])
+        nodes.push(h('p', { key: `p-${index}`, style: { margin: '6px 0' } }, renderInline(paragraph.join('\n'))))
+      }
+      return h('div', { style: { whiteSpace: 'normal', overflowWrap: 'anywhere', lineHeight: 1.7 } }, nodes)
+    }
+
+    function DiffText({ before, after }) {
+      const beforeLines = String(before || '').split('\n')
+      const afterLines = String(after || '').split('\n')
+      return h('div', { style: { marginTop: 6, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--dsw-alias-border-l1)', font: 'var(--dsw-font-markdown-code-block-small, 12px/1.6 monospace)' } },
+        beforeLines.map((line, index) => h('div', { key: `b-${index}`, style: { padding: '0 10px', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-state-error-primary)' } }, `- ${line}`)),
+        afterLines.map((line, index) => h('div', { key: `a-${index}`, style: { padding: '0 10px', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-state-success-primary)' } }, `+ ${line}`)))
+    }
+
+    function ToolCard({ block, t }) {
+      const name = block.name || 'tool'
+      const input = block.input !== undefined ? block.input : {}
+      const file = input.file_path || input.path || input.notebook_path || ''
+      const command = input.command || ''
+      const state = block.result ? (block.result.isError ? 'error' : 'ok') : 'running'
+      const summary = file || command || (block.progress ? `${block.progress.elapsedSeconds ?? ''}s` : '')
+      const bodyStyle = { margin: '6px 0 0', padding: '10px 12px', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)', maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'var(--dsw-font-markdown-code-block-small, 12px/1.6 monospace)' }
+      return h('details', { style: { margin: '6px 0', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
+        h('summary', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 30, padding: '4px 10px', cursor: 'pointer', listStyle: 'none', fontSize: 13 } },
+          h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: state === 'error' ? 'var(--dsw-alias-state-error-primary)' : state === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' } }),
+          h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, `${t('tool')} · ${name}`),
+          summary ? h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)' } }, summary) : null),
+        h('div', { style: { padding: '0 10px 10px' } },
+          name === 'Edit' && (input.old_string !== undefined || input.new_string !== undefined)
+            ? h(DiffText, { before: input.old_string, after: input.new_string })
+            : name === 'Write' && input.content !== undefined
+              ? h('pre', { style: bodyStyle }, String(input.content))
+              : command
+                ? h('pre', { style: bodyStyle }, command)
+                : h('pre', { style: bodyStyle }, JSON.stringify(input, null, 2)),
+          block.result ? h('div', { style: { marginTop: 6, color: block.result.isError ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)' } }, h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, t('output')), h('pre', { style: bodyStyle }, block.result.content || '')) : null))
+    }
+
+    function EventRow({ event, items, t }) {
+      if (event.type === 'init') return h('div', { style: { padding: '6px 0', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('init')} · ${event.model || ''}${event.cwd ? ` · ${event.cwd}` : ''}`)
+      if (event.type === 'run_start') return h('div', { style: { padding: '10px 0 2px', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('running')}…`)
+      if (event.type === 'run_end') return h('div', { style: { padding: '6px 0', color: event.status === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('done')} · ${event.status || ''}${event.reason ? ` · ${event.reason}` : ''}`)
+      if (event.type === 'result') {
+        const hasText = items.some(item => item.kind === 'block' && item.block.runId === event.runId && item.block.type === 'text' && item.block.text)
+        return h('div', { style: { padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
+          h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('result')} · ${event.subtype || ''} · ${event.numTurns || 0} ${t('turns')} · ${((event.durationMs || 0) / 1000).toFixed(1)}s`),
+          event.text && !hasText ? h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0' } }, event.text) : null)
+      }
+      if (event.type === 'error') return h('div', { style: { padding: '8px 0', color: 'var(--dsw-alias-state-error-primary)' } }, `${t('error')}: ${event.message || ''}`)
+      if (event.type === 'tool_result') return h('div', { style: { padding: '8px 0' } }, h('strong', { style: { fontSize: 12 } }, `${t('result')} · ${event.toolUseId || ''}`), h('pre', { style: { whiteSpace: 'pre-wrap', maxHeight: 320, overflow: 'auto' } }, event.content || ''))
+      if (['notice', 'retry', 'rate_limit', 'permission', 'control_response', 'status', 'tool_progress'].includes(event.type)) {
+        const detail = event.message || event.text || event.toolName || event.subtype || JSON.stringify(event)
+        return h('div', { style: { padding: '5px 0', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${event.type}: ${String(detail).slice(0, 1000)}`)
+      }
+      return null
+    }
+
+    function ClaudeTranscript({ events, t }) {
+      const items = foldRunEvents(events)
+      return h('div', null, items.map(item => {
+        if (item.kind === 'user') {
+          const text = String(item.event.text || '')
+          return h('div', { key: item.key, style: { display: 'flex', justifyContent: 'flex-end', padding: '8px 0' } },
+            h('div', { style: { maxWidth: '78%', padding: '10px 16px', borderRadius: 'var(--dsw-radius-xl, 14px)', background: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 14, lineHeight: '22px' } }, `${text.slice(0, 5000)}${text.length > 5000 ? '…' : ''}`))
+        }
+        if (item.kind === 'block') {
+          if (item.block.type === 'text') return h('div', { key: item.key, style: { padding: '8px 0', fontSize: 14, lineHeight: '24px' } }, h(MarkdownText, { text: item.block.text, t }))
+          if (item.block.type === 'thinking') return h('details', { key: item.key, style: { margin: '6px 0', color: 'var(--dsw-alias-label-secondary)' } }, h('summary', { style: { cursor: 'pointer', fontSize: 12 } }, t('thinking')), h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0 0', fontSize: 12, lineHeight: '20px' } }, item.block.text))
+          return h(ToolCard, { key: item.key, block: item.block, t })
+        }
+        return h(EventRow, { key: item.key, event: item.event, items, t })
+      }))
+    }
+
+    function ClaudeConversationView({ sessionId, useInput, inputActions, useSession, useProjection, t, sidebarRight }) {
+      const input = useInput(state => state)
+      const session = useSession(state => state)
+      const modelSelection = useProjection('modelSelection')
+      const inputRef = React.useRef(input)
+      inputRef.current = input
+      const [events, setEvents] = React.useState([])
+      const [running, setRunning] = React.useState(false)
+      const [degraded, setDegraded] = React.useState(false)
+      const [connection, setConnection] = React.useState('connecting')
+      const [follow, setFollow] = React.useState(true)
+      const [error, setError] = React.useState('')
+      const listRef = React.useRef(null)
+      const bufferRef = React.useRef([])
+      const bufferBytesRef = React.useRef(0)
+      const eventCountRef = React.useRef(0)
+      const draft = input?.draft || ''
+      const phase = input?.phase || 'inert'
+      const prefix = () => {
+        if (!inputActions || !inputRef.current || phase !== 'plain') return
+        if (/^\s*\/claude(?:\s|$)/u.test(inputRef.current.draft || '')) return
+        inputActions.insertText('/claude ', { start: 0, end: 0, draftRev: inputRef.current.draftRev })
+      }
+      React.useEffect(() => { prefix() }, [sessionId])
+      React.useEffect(() => { if (phase === 'plain' && !/^\s*\/claude(?:\s|$)/u.test(draft)) prefix() }, [draft, phase])
+      React.useEffect(() => () => {
+        const current = inputRef.current
+        if (!inputActions || !current || !/^\s*\/claude(?:\s|$)/u.test(current.draft || '')) return
+        try { inputActions.insertText('', { start: 0, end: current.draft.match(/^\s*\/claude\s*/u)[0].length, draftRev: current.draftRev }) } catch {}
+      }, [sessionId])
+      const flushBuffer = () => {
+        if (!bufferRef.current.length) return
+        const batch = bufferRef.current.splice(0)
+        bufferBytesRef.current = 0
+        if (eventCountRef.current + batch.length > 5000) setDegraded(true)
+        eventCountRef.current = Math.min(5000, eventCountRef.current + batch.length)
+        setEvents(previous => {
+          const merged = mergeRunEvents(previous, batch)
+          if (merged.truncated) queueMicrotask(() => setDegraded(true))
+          return merged.events
+        })
+      }
+      React.useEffect(() => {
+        const timer = setInterval(flushBuffer, 80)
+        return () => clearInterval(timer)
+      }, [])
+      React.useEffect(() => {
+        setEvents([])
+        setRunning(false)
+        setDegraded(false)
+        setConnection('connecting')
+        eventCountRef.current = 0
+        bufferRef.current = []
+        bufferBytesRef.current = 0
+        if (!sessionId || globalThis.location?.protocol === 'file:') { setConnection('unavailable'); return }
+        const controller = new AbortController()
+        let source
+        const base = `/api/claude-code/sessions/${encodeURIComponent(sessionId)}`
+        const start = async () => {
+          try {
+            const response = await fetch(base, { credentials: 'same-origin', headers: { accept: 'application/json' }, signal: controller.signal })
+            if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`))
+            const snapshot = await response.json()
+            const capped = capRunEvents(snapshot.events || [])
+            eventCountRef.current = capped.events.length
+            setEvents(capped.events)
+            setRunning(Boolean(snapshot.running))
+            setDegraded(Boolean(snapshot.degraded) || Boolean(snapshot.truncated) || capped.truncated)
+          } catch (cause) {
+            if (controller.signal.aborted) return
+            setConnection('reconnecting')
+          }
+          source = new globalThis.EventSource(`${base}/events`)
+          source.onopen = () => setConnection('live')
+          source.onerror = () => setConnection('reconnecting')
+          for (const type of [...flowEventTypes, 'user', 'run_start', 'run_end']) source.addEventListener(type, message => {
+            try {
+              const event = JSON.parse(message.data)
+              if (event.type === 'run_start') setRunning(true)
+              if (event.type === 'run_end') setRunning(false)
+              bufferRef.current.push(event)
+              bufferBytesRef.current += JSON.stringify(event).length
+              if (bufferBytesRef.current > 4 * 1024 * 1024 || bufferRef.current.length > 5000) {
+                while (bufferRef.current.length && (bufferBytesRef.current > 4 * 1024 * 1024 || bufferRef.current.length > 5000)) bufferBytesRef.current -= JSON.stringify(bufferRef.current.shift()).length
+                setDegraded(true)
+              }
+            } catch {}
+          })
+          source.addEventListener('closed', () => { setConnection('stopped'); setRunning(false) })
+        }
+        void start()
+        return () => { controller.abort(); source?.close() }
+      }, [sessionId])
+      React.useEffect(() => { if (follow && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, [events, follow])
+      const reset = async () => {
+        try {
+          const response = await fetch(`/api/claude-code/sessions/${encodeURIComponent(sessionId)}/reset`, { method: 'POST', credentials: 'same-origin' })
+          if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`))
+          setRunning(false)
+        } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+      }
+      const lastInit = [...events].reverse().find(event => event.type === 'init')
+      const selectedModel = modelSelection?.next
+      return h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', isolation: 'isolate', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+          h('strong', { style: { fontSize: 14 } }, 'Claude Code'),
+          h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, selectedModel ? `${selectedModel.provider}/${selectedModel.model}${selectedModel.reasoningEffort ? ` · ${selectedModel.reasoningEffort}` : ''}` : lastInit?.model || t('model')),
+          h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, running ? t('running') : connection === 'live' ? t('live') : connection === 'connecting' ? t('connecting') : t('stopped')),
+          h('button', { type: 'button', onClick: () => sidebarRight?.openTab('terminal'), style: { padding: '5px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('terminal')),
+          h('button', { type: 'button', onClick: () => sidebarRight?.openTab('claude-code-changes'), style: { padding: '5px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('changes')),
+          h('button', { type: 'button', onClick: reset, style: { padding: '5px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('reset'))),
+        h('div', { style: { padding: '6px 20px', color: 'var(--dsw-alias-state-warn-primary)', background: 'var(--dsw-alias-bg-layer-2)', fontSize: 12 } }, t('permissionNotice')),
+        degraded ? h('div', { style: { padding: '6px 20px', color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, t('truncated')) : null,
+        error ? h('div', { style: { padding: '6px 20px', color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null,
+        h('div', {
+          ref: listRef,
+          onScroll: event => { const node = event.currentTarget; setFollow(node.scrollHeight - node.scrollTop - node.clientHeight < 48) },
+          style: { flex: 1, minHeight: 0, overflow: 'auto', padding: '8px 20px 24px' },
+        }, h(ClaudeTranscript, { events, t })),
+        !follow ? h('button', { type: 'button', onClick: () => { setFollow(true); if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, style: { position: 'absolute', right: 24, bottom: 112, padding: '6px 10px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12, boxShadow: '0 4px 16px rgba(0,0,0,.12)' } }, t('backToBottom')) : null)
+    }
+
+    function ClaudeChangesTab({ sessionId, t }) {
+      const [data, setData] = React.useState(null)
+      const [error, setError] = React.useState('')
+      const load = async () => {
+        setError('')
+        try {
+          const response = await fetch(`/api/claude-code/sessions/${encodeURIComponent(sessionId)}/changes`, { credentials: 'same-origin' })
+          if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`))
+          setData(await response.json())
+        } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+      }
+      React.useEffect(() => { void load() }, [sessionId])
+      return h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
+          h('strong', { style: { fontSize: 13 } }, t('changes')),
+          h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, data?.branch || data?.cwd || ''),
+          h('button', { type: 'button', onClick: () => void load(), style: { marginLeft: 'auto', padding: '4px 8px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('retry'))),
+        error ? h('div', { style: { padding: 10, color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null,
+        h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 10 } },
+          data?.error ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, data.error) : null,
+          data?.files?.length ? h('div', { style: { marginBottom: 10 } }, data.files.map(file => h('div', { key: file.path, style: { display: 'flex', gap: 8, padding: '4px 6px', fontSize: 12, borderBottom: '1px solid var(--dsw-alias-border-l1)' } }, h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontFamily: 'monospace' } }, file.status), h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, file.path)))) : null,
+          data?.stagedDiff ? h('details', { style: { marginBottom: 10 } }, h('summary', { style: { cursor: 'pointer', fontSize: 12 } }, 'Staged'), h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 11, overflowWrap: 'anywhere' } }, data.stagedDiff)) : null,
+          data?.diff ? h('details', { open: true }, h('summary', { style: { cursor: 'pointer', fontSize: 12 } }, 'Working tree'), h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 11, overflowWrap: 'anywhere' } }, data.diff)) : null,
+          data && !data.error && !data.files?.length ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('noChanges')) : null))
+    }
+
+    function ClaudeCommandView({ node, sessionId, t }) {
+      const outcome = node?.outcome
+      const [expanded, setExpanded] = React.useState(false)
+      const [now, setNow] = React.useState(Date.now())
+      const [events, setEvents] = React.useState([])
+      React.useEffect(() => {
+        if (outcome) return
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [outcome])
+      React.useEffect(() => {
+        if (!sessionId || !node?.commandId) return
+        const controller = new AbortController()
+        let source
+        const runId = `${sessionId}:${node.commandId}`
+        const merge = incoming => setEvents(previous => mergeRunEvents(previous, incoming).events)
+        void (async () => {
+          try {
+            const response = await fetch(`/api/claude-code/runs/${encodeURIComponent(runId)}`, { credentials: 'same-origin', signal: controller.signal })
+            if (!response.ok) return
+            const snapshot = await response.json()
+            setEvents(snapshot.events || [])
+            source = new globalThis.EventSource(`/api/claude-code/runs/${encodeURIComponent(runId)}/events`)
+            for (const type of flowEventTypes) source.addEventListener(type, message => {
+              try { merge([JSON.parse(message.data)]) } catch {}
+            })
+            source.addEventListener('done', () => {
+              source?.close()
+              void fetch(`/api/claude-code/runs/${encodeURIComponent(runId)}`, { credentials: 'same-origin', signal: controller.signal })
+                .then(value => value.ok ? value.json() : null)
+                .then(snapshot => { if (snapshot?.events) setEvents(snapshot.events) })
+                .catch(() => {})
+            })
+          } catch {}
+        })()
+        return () => { controller.abort(); source?.close() }
+      }, [sessionId, node?.commandId])
+      const elapsed = outcome ? 0 : Math.max(0, Math.floor((now - Number(node?.time || now)) / 1000))
+      const status = !outcome ? `${t('running')} · ${elapsed}s` : outcome.kind === 'error' ? t('failed') : t('success')
+      return h('div', { style: { margin: '8px 0', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px' } }, h('strong', { style: { fontSize: 13 } }, 'Claude Code'), h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, status)),
+        node?.args ? h('div', { style: { padding: '0 12px 8px', color: 'var(--dsw-alias-label-secondary)', fontSize: 12, whiteSpace: 'pre-wrap' } }, `${t('task')}: ${String(node.args).trim().slice(0, 500)}`) : null,
+        events.length ? h('details', { open: expanded, onToggle: event => setExpanded(event.currentTarget.open) }, h('summary', { style: { padding: '0 12px 8px', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('flow')), h('div', { style: { padding: '0 12px 12px', maxHeight: 480, overflow: 'auto' } }, h(ClaudeTranscript, { events, t }))) : null,
+        !events.some(event => event.type === 'result') && outcome?.text ? h('pre', { style: { margin: 0, padding: '0 12px 12px', whiteSpace: 'pre-wrap', maxHeight: 320, overflow: 'auto' } }, outcome.text) : null)
+    }
+
+    return {
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight'],
+      apply(ctx) {
+        ctx.effect(() => {
+          const disposeEn = ctx.locale.register('claudeCodeBridge', 'en', dictionaries.en)
+          const disposeZh = ctx.locale.register('claudeCodeBridge', 'zh', dictionaries.zh)
+          return () => { disposeEn(); disposeZh() }
+        }, 'claude-code-bridge: client locale')
+        const t = ctx.locale.bind('claudeCodeBridge')
+        ctx.slots.inject('conversation.view', () => ctx.slots.register({
+          name: 'conversation.view',
+          id: 'claude-code',
+          order: 5,
+          label: t('claude'),
+        }, props => h(ClaudeConversationView, { ...props, t, sidebarRight: ctx.sidebarRight })))
+        const disposeChangesType = ctx.sidebarRightTabs.register({
+          id: '@local/dsh-claude-code-bridge/changes',
+          kind: 'claude-code-changes',
+          title: () => t('changes'),
+          guide: [{ id: 'changes', order: 10, title: () => t('changes'), description: () => t('changes') }],
+        })
+        ctx.effect(() => disposeChangesType, 'claude-code-bridge: changes tab type')
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: '@local/dsh-claude-code-bridge/changes',
+        }, props => h(ClaudeChangesTab, { ...props, t })))
+        ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
+          name: 'conversation.chat.commandview',
+          key: 'claude',
+        }, props => h(ClaudeCommandView, { ...props, t })))
+      },
+    }
+  },
+})
