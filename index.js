@@ -318,8 +318,8 @@ export async function apply(ctx, config) {
       prompt,
       cwd: directory,
       signal: runSignal,
-      permissionMode: config.claudePermissionMode,
-      allowedTools: String(config.claudeAllowedTools || '').trim(),
+      permissionMode: options.permissionMode || config.claudePermissionMode,
+      allowedTools: options.permissionMode === 'dontAsk' ? 'Read,Glob,Grep' : String(config.claudeAllowedTools || '').trim(),
       maxTurns: config.claudeMaxTurns,
       timeoutMs: config.runTimeoutMs,
       nodePath: String(config.claudeNodePath || '').trim() || undefined,
@@ -365,7 +365,7 @@ export async function apply(ctx, config) {
       }
     }
   }
-  const runWithConversation = async ({ agent, runId, prompt, cwd, signal, source, onEvent, onStarted }) => {
+  const runWithConversation = async ({ agent, runId, prompt, cwd, signal, source, onEvent, onStarted, permissionMode }) => {
     if (!agent?.id) return run(prompt, cwd, agent, signal, onEvent)
     const state = sessionStateFor(agent.id)
     if (state.active > 0) throw new Error('A Claude Code task is already running in this DSH Session. Wait for it to finish or reset it.')
@@ -384,7 +384,7 @@ export async function apply(ctx, config) {
       const result = await run(prompt, cwd, agent, signal, event => {
         conversationStore.publish(runId, event)
         onEvent?.(event)
-      }, { reserved: true, generation, controller, runId })
+      }, { reserved: true, generation, controller, runId, permissionMode })
       result.usage = runUsage.get(runId)
       onEvent?.({ type: 'run_end', status: 'success', usage: result.usage || null })
       await conversationStore.finishRun(runId, 'success', undefined, result.usage)
@@ -421,13 +421,15 @@ export async function apply(ctx, config) {
   const authorizeSession = (sessionId, action) => {
     const agent = ctx.get('agents')?.get(sessionId)
     if (!agent) throw Object.assign(new Error('The selected DSH Session is not live.'), { statusCode: 404 })
+    const session = ctx.get('sessions')?.get(sessionId)
+    if (!session) throw Object.assign(new Error('The selected DSH Session is not open.'), { statusCode: 409 })
     if (action === 'messages') {
       const boundary = ctx.get('agents')?.turnBoundaryOf(agent.session)
       if (boundary?.openTurnStartSeq != null) throw Object.assign(new Error('A DSH task is still running in this Session. Wait for it to finish before sending a Claude Code message.'), { statusCode: 409 })
     }
     return agent
   }
-  const startWebRun = async (sessionId, prompt) => {
+  const startWebRun = async (sessionId, prompt, permissionMode) => {
     const snapshot = authorizeSession(sessionId, 'messages')
     const agent = ctx.get('agents')?.get(sessionId)
     const boundary = ctx.get('agents')?.turnBoundaryOf(agent.session)
@@ -436,7 +438,7 @@ export async function apply(ctx, config) {
     let resolveStarted
     let rejectStarted
     const started = new Promise((resolve, reject) => { resolveStarted = resolve; rejectStarted = reject })
-    void runWithConversation({ agent, runId, prompt, signal: new AbortController().signal, source: 'web', onStarted: resolveStarted }).catch(rejectStarted)
+    void runWithConversation({ agent, runId, prompt, signal: new AbortController().signal, source: 'web', onStarted: resolveStarted, permissionMode }).catch(rejectStarted)
     await started
     return runId
   }
@@ -484,7 +486,25 @@ export async function apply(ctx, config) {
     if (diff.exitCode !== 0 || staged.exitCode !== 0) return { cwd: directory, branch, files, diff: '', stagedDiff: '', error: (diff.stderr || staged.stderr).trim() || 'Git diff failed' }
     return { cwd: directory, branch, files, diff: diff.stdout.slice(0, 2 * 1024 * 1024), stagedDiff: staged.stdout.slice(0, 2 * 1024 * 1024) }
   }
-  ctx.effect(() => registerConversationRoutes(ctx, conversationStore, { startRun: startWebRun, reset: resetSession, cancel: cancelSession, changes: getChanges, authorize: authorizeSession }), 'claude-code-bridge: conversation routes')
+  const listModels = async () => {
+    const providers = ctx.llm.listProviders()
+    const groups = await Promise.all(providers.map(async provider => {
+      let models = []
+      try { models = await ctx.llm.listModels(provider.id) } catch {}
+      return { provider: provider.id, name: provider.name, models }
+    }))
+    return { groups }
+  }
+  const setModel = async (sessionId, selection) => {
+    authorizeSession(sessionId, 'model')
+    const agent = ctx.get('agents')?.get(sessionId)
+    if (!agent) throw new Error('The selected DSH Session is not live.')
+    if (sessionStateFor(sessionId).active > 0) throw Object.assign(new Error('A Claude Code task is still running in this Session. Wait for it to finish before switching models.'), { statusCode: 409 })
+    await ctx.llm.resolveModelInfo(selection.provider, selection.model)
+    agent.session.append('model/selection', { provider: selection.provider, model: selection.model, ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) })
+    return { ok: true }
+  }
+  ctx.effect(() => registerConversationRoutes(ctx, conversationStore, { startRun: startWebRun, reset: resetSession, cancel: cancelSession, changes: getChanges, authorize: authorizeSession, models: listModels, setModel }), 'claude-code-bridge: conversation routes')
   if (config.runTool) {
     const tools = ctx.get('tools')
     if (tools) ctx.effect(() => tools.register(runTool((prompt, cwd, agent, signal) => runWithConversation({

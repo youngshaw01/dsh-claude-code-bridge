@@ -23,6 +23,8 @@ test('serves conversation snapshots and accepts web messages', async () => {
     async cancel() {},
     async changes(sessionId) { return { sessionId, branch: 'main', files: [], diff: '', stagedDiff: '' } },
     async authorize() {},
+    async models() { return { groups: [] } },
+    async setModel() { return { ok: true } },
   })
   const server = http.createServer((req, res) => route.handler(req, res, { principal: { kind: 'owner' } }))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -40,6 +42,10 @@ test('serves conversation snapshots and accepts web messages', async () => {
     assert.equal((await changes.json()).branch, 'main')
     const cancel = await fetch(`${base}/cancel`, { method: 'POST' })
     assert.equal(cancel.status, 200)
+    const model = await fetch(`${base}/model`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'step', model: 'step-5' }) })
+    assert.equal(model.status, 200)
+    const models = await fetch('http://127.0.0.1:' + server.address().port + '/api/claude-code/models')
+    assert.equal(models.status, 200)
   } finally {
     await new Promise(resolve => server.close(resolve))
     await store.dispose()
