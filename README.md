@@ -128,6 +128,7 @@ DSH 智能体也可以直接调用 `claude_code_run` 工具：
 - **连续 Claude 会话**：消息、thinking、工具调用和结果按 Session 持久化，并通过 SSE 实时推送和重放。
 - **代码开发工具**：默认允许 Read/Glob/Grep/Edit/Write/Bash，可修改文件、运行测试和 Git 命令。
 - **阅读体验**：用户气泡、Markdown 标题/列表/代码块、可折叠 thinking、顶部工具栏固定、左侧对话刻度快速跳转、Follow/Back-to-latest 滚动到对话底部。
+- **对话组织**：按用户消息分轮展示，最终回答直接呈现；thinking 与工具调用收进“执行流程”，完成后自动折叠，减少过程噪音。
 - **专业工具卡片**：Bash 命令与输出、Read/Search 结果、Edit/Write Diff、运行/成功/错误状态。
 - **开发工作区**：Claude Code 视图可直接打开 DSH 原生 Terminal 和 Git Changes 右侧栏，查看分支、文件状态、staged/unstaged diff。
 - **Composer 操作**：提供回到最新、完全权限/只读切换、模型切换、指令菜单、文本文件附加、对话导出和重置上下文。
