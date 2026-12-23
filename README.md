@@ -84,7 +84,8 @@ Claude Code 现在作为原生 Conversation View 接入 DSH，不再替换整个
 
 - 点击 **Claude Code** 标签：查看同一个 Claude session 的连续消息、思考、工具调用和结果。
 - 点击 **对话** 标签：恢复 DSH 原生 Chat。
-- 继续复用 DSH 原生 header、composer、模型选择、右侧栏和主题；Claude 视图会自动管理 `/claude` 命令前缀。
+- Claude 视图激活时会动态接管 composer seat，使用 Claude 专用输入框直接向 Host 发送消息，不再需要输入 `/claude`；切回 Chat 后自动恢复原生 composer。
+- 仍然保留 `/claude` 命令，供 DSH Chat 和已有工作流兼容使用。
 - Claude Code 视图工具栏提供 **终端** 和 **变更** 入口：终端复用 DSH 原生 terminal tab，变更页显示 Git 分支、文件状态和 staged/unstaged diff。
 - 每个 DSH Session 独立记住所选 View；切换左侧 Session 或刷新后会恢复对应视图和历史。
 - 也可以直接在 DSH Chat 输入 `/claude 你的任务`，不依赖 Claude Code 标签。
@@ -120,13 +121,16 @@ DSH 智能体也可以直接调用 `claude_code_run` 工具：
 
 ### 当前套壳能力
 
-- **原生 DSH 外壳**：Claude Code 是 Conversation View，复用 header、composer、模型选择、右侧栏、主题和 Session 导航。
+- **原生 DSH 外壳**：Claude Code 是 Conversation View，复用 header、composer seat、右侧栏、主题和 Session 导航；composer 内显示当前 Session 模型，但修改模型请切回 Chat 的原生模型选择器。
 - **模型一致性**：Claude Code 使用当前 DSH Session 选择的 provider/model/reasoning effort，不再固定使用全局默认模型。
+- **Token 统计**：桥接层按 run 聚合真实 DSH usage，在 Claude 视图、composer 和命令卡片中显示输入/输出 token。
+- **DSH Skills 复用**：运行时将当前工作区可模型调用的 DSH skills 注入 Claude 系统上下文；Claude 可按需用 Read 打开 skill 源文件并遵循指令。
 - **连续 Claude 会话**：消息、thinking、工具调用和结果按 Session 持久化，并通过 SSE 实时推送和重放。
 - **代码开发工具**：默认允许 Read/Glob/Grep/Edit/Write/Bash，可修改文件、运行测试和 Git 命令。
 - **阅读体验**：用户气泡、Markdown 标题/列表/代码块、可折叠 thinking、Follow/Back-to-latest。
 - **专业工具卡片**：Bash 命令与输出、Read/Search 结果、Edit/Write Diff、运行/成功/错误状态。
 - **开发工作区**：Claude Code 视图可直接打开 DSH 原生 Terminal 和 Git Changes 右侧栏，查看分支、文件状态、staged/unstaged diff。
+- **当前 composer 限制**：Claude 专用输入框暂不提供原生附件、`@file` 引用和 slash command 菜单；需要这些能力时请切回 DSH Chat。
 
 后续演进方向包括附件/多模态、持久 Runner、审批规则、Checkpoint/Worktree、MCP/Skills/Agents 图形管理和用量看板；这些尚未在本版本实现。
 
@@ -256,6 +260,7 @@ node "D:\deepseek-harness\work-spoce\claude-dsh-bridge\bin\dsh-claude.mjs" -p "�
 - Claude Code 仍拥有自己的会话记录、工具执行和权限设置。请在可信目录中运行，并谨慎使用 `--dangerously-skip-permissions`。
 - 选择 Claude Code 后，任务会交给独立 CLI 进程；默认预批准 `Read/Glob/Grep/Edit/Write/Bash`，可以修改文件、运行测试和 Git 命令。操作以当前用户权限执行，DSH 不逐工具审批，也不使用 bypass permissions。
 - `claude_code_run` 的 `cwd` 必须在当前 DSH Session 工作区内；越界路径会被拒绝。
+- Claude Code 的 snapshot/SSE/messages/reset/cancel/changes 路由除 owner-only 认证外，还在 Host 侧校验 Session 存在、未删除、已打开，并拒绝运行中的 DSH turn 发起 Claude 消息。
 - 工作区校验只限制子进程的 `cwd`，不是安全沙箱。预批准的 Bash 可以执行当前用户权限的任意命令，包括工作区外读取、写入、删除和输出；只在可信目录中使用。
 - 当前非交互执行不加载 user/project/local settings、MCP、hooks、skills 或 Chrome，以减少意外副作用。
 
@@ -270,7 +275,7 @@ node "D:\deepseek-harness\work-spoce\claude-dsh-bridge\bin\dsh-claude.mjs" -p "�
 - token 计数是本地估算，不向 provider 发送额外计数请求。
 - Claude Code 的提示词、对话历史和工具结果会经 DSH 发送给所选 provider，并计入该 provider 的配额与账单。
 - Claude Code 是插件注册的 Conversation View，不是 DSH 原生 agent preset；完整流程通过插件 SSE 实时展示，不使用 DSH 原生 assistant/tool Session 事件。
-- Claude Code 视图复用 DSH 原生 composer，但 `/claude` 命令暂不支持附件；添加附件后请移除，或切回 DSH 对话处理。`@file` 等引用通过编辑器插入保留，不整份替换 draft。
+- Claude Code 专用 composer 暂不支持附件、`@file` 引用或 slash command；DSH Chat 的原生 composer 和 `/claude` 命令仍保留原有行为。
 - Claude Code 的非交互执行会自动续接同一 DSH Session 的上下文；`/claude-reset` 清除映射。需要交互式继续时仍使用终端启动器。
 - `/claude-reset` 和 Claude Code 视图中的“重置上下文”只删除 session 映射，不删除插件可视历史或 Claude 本地 transcript；清历史需要单独 destructive 操作。
 - 实时执行流程需要 GUI 与 DSH 之间使用 HTTP(S)。当前 Windows Desktop 构建检测到本机 HTTP 连接；若某个 Desktop/Worker 布局使用 `file://` + IPC，命令卡片会显示“实时流程不可用”，但最终结果仍可显示。

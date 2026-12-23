@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Claude Code 模型桥",
-    "description": "启动仅监听本机回环地址的 Anthropic Messages 协议桥，让已安装的 Claude Code CLI 使用 DSH 中已配置的模型和凭据。Claude Code 作为原生 Conversation View 嵌入 DSH，保留桌面端 header、composer 和右侧栏，实时查看完整执行流程，并在同一 DSH Session 中续接上下文。默认允许编辑文件并运行 Bash/Git。可询问 claude_code_status 获取终端启动命令，或调用 claude_code_run。不需要 Anthropic 账号，也不导出上游模型密钥。"
+    "description": "启动仅监听本机回环地址的 Anthropic Messages 协议桥，让已安装的 Claude Code CLI 使用 DSH 中已配置的模型和凭据。Claude Code 作为原生 Conversation View 嵌入 DSH，无需 /claude 即可直发消息，复用工作区 DSH skills，显示真实 token 消耗，并保留桌面端 header、composer 和右侧栏。默认允许编辑文件并运行 Bash/Git。可询问 claude_code_status 获取终端启动命令，或调用 claude_code_run。不需要 Anthropic 账号，也不导出上游模型密钥。"
   }
 }

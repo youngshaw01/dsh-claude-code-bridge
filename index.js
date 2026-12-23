@@ -15,7 +15,7 @@ import { ConversationEventStore } from './lib/conversation-store.js'
 import { registerConversationRoutes } from './lib/conversation-routes.js'
 
 export const name = 'claude-code-bridge'
-export const inject = ['llm']
+export const inject = ['llm', 'skills']
 
 const packageDirectory = path.dirname(fileURLToPath(import.meta.url))
 function runtimePackageRoot() {
@@ -144,9 +144,25 @@ function runTool(run) {
 
 function commandText(result) {
   const seconds = (Number(result.durationMs) || 0) / 1000
-  const metadata = `Claude Code · ${result.numTurns} turns · ${seconds.toFixed(1)}s`
+  let metadata = `Claude Code · ${result.numTurns} turns · ${seconds.toFixed(1)}s`
+  if (result.usage) metadata += ` · ${result.usage.inputTokens || 0} in / ${result.usage.outputTokens || 0} out`
   const denials = result.permissionDenials ? ` · ${result.permissionDenials} permission denials` : ''
   return `${result.text}\n\n${metadata}${denials}`
+}
+
+function dshSkillPrompt(skills) {
+  if (!skills.length) return ''
+  const rows = []
+  let length = 0
+  for (const skill of skills.slice(0, 40)) {
+    const location = skill.path || (skill.resourceBase?.kind === 'directory' ? path.join(skill.resourceBase.path, 'SKILL.md') : '')
+    const source = location ? `\n  Source: ${location}\n  Open this source with the Read tool.` : skill.resourceBase?.kind === 'url' ? `\n  Source URL: ${skill.resourceBase.url}\n  Fetch this source with Bash/curl if needed.` : '\n  No locally readable source; follow the description.'
+    const row = `- ${skill.name}: ${skill.description}${skill.whenToUse ? ` When to use: ${skill.whenToUse}` : ''}${source}`
+    if (length + row.length > 12000) break
+    rows.push(row)
+    length += row.length
+  }
+  return `DeepSeek Harness skills are available in this workspace. When a skill is relevant, read or fetch its source as instructed, then follow it. Do not claim you used a skill without loading it.\n\n${rows.join('\n')}`
 }
 
 export async function apply(ctx, config) {
@@ -158,6 +174,7 @@ export async function apply(ctx, config) {
   if (!String(config.modelAlias || '').trim()) throw new Error('modelAlias must not be empty')
   const token = randomBytes(32).toString('base64url')
   const runSelections = new Map()
+  const runUsage = new Map()
   const stateFile = statePathFor(profileDirectory())
   const executable = await claudePath(ctx)
   let activeSelection
@@ -175,6 +192,14 @@ export async function apply(ctx, config) {
     resolveSelection: (signal, req) => {
       const runId = String(req?.headers?.['x-dsh-claude-run'] || '')
       return runSelections.get(runId) || selectionFor(ctx, config, signal)
+    },
+    onUsage: (runId, usage) => {
+      if (!runId || !runSelections.has(runId)) return
+      const current = runUsage.get(runId) || { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0 }
+      for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'reasoningTokens']) current[key] = (current[key] || 0) + (Number(usage?.[key]) || 0)
+      runUsage.set(runId, current)
+      try { conversationStore.publish(runId, { type: 'usage', ...current }) } catch {}
+      try { runEvents.publish(runId, { type: 'usage', ...current }) } catch {}
     },
     token,
     modelAlias: config.modelAlias,
@@ -273,9 +298,16 @@ export async function apply(ctx, config) {
       const boundary = agent?.session && workingDirectory ? workingDirectory.get(agent.session) : process.cwd()
       const requested = cwd || boundary
       if (!path.isAbsolute(requested)) throw new Error('cwd must be an absolute path')
-      const directory = await workspaceDirectory(requested, boundary)
-      if (sessionState && sessionState.generation !== generation) throw new Error('Claude Code context was reset before the task started.')
-      if (runSignal.aborted) throw runSignal.reason instanceof Error ? runSignal.reason : new Error('Claude Code task cancelled')
+    const directory = await workspaceDirectory(requested, boundary)
+    if (sessionState && sessionState.generation !== generation) throw new Error('Claude Code context was reset before the task started.')
+    if (runSignal.aborted) throw runSignal.reason instanceof Error ? runSignal.reason : new Error('Claude Code task cancelled')
+    let systemPrompt = ''
+    try {
+      const skills = await ctx.skills?.list({ cwd: directory, signal: runSignal }) || []
+      systemPrompt = dshSkillPrompt(skills.filter(skill => skill.invocation?.modelInvocable !== false))
+    } catch (cause) {
+      onEvent?.({ type: 'notice', text: `Could not load DSH skills: ${cause instanceof Error ? cause.message : String(cause)}` })
+    }
     const previous = agent?.id ? await sessionStore.get(agent.id) : undefined
     const resumeSessionId = previous?.cwd === directory ? previous.claudeSessionId : undefined
     if (previous && !resumeSessionId) onEvent?.({ type: 'notice', text: 'Working directory changed; starting a new Claude session.' })
@@ -303,6 +335,7 @@ export async function apply(ctx, config) {
       resumeSessionId: resume,
       persistSession: true,
       runId: options.runId,
+      systemPrompt,
     })
     let result
     try {
@@ -352,13 +385,16 @@ export async function apply(ctx, config) {
         conversationStore.publish(runId, event)
         onEvent?.(event)
       }, { reserved: true, generation, controller, runId })
-      await conversationStore.finishRun(runId, 'success')
+      result.usage = runUsage.get(runId)
+      onEvent?.({ type: 'run_end', status: 'success', usage: result.usage || null })
+      await conversationStore.finishRun(runId, 'success', undefined, result.usage)
       return result
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
       if (started) {
         try { conversationStore.publish(runId, { type: 'error', message }) } catch {}
-        try { await conversationStore.finishRun(runId, 'error', message) } catch {}
+        onEvent?.({ type: 'run_end', status: 'error', reason: message, usage: runUsage.get(runId) || null })
+        try { await conversationStore.finishRun(runId, 'error', message, runUsage.get(runId)) } catch {}
       }
       throw cause
     } finally {
@@ -366,17 +402,35 @@ export async function apply(ctx, config) {
       state.controllers.delete(controller)
       signal.removeEventListener('abort', forwardAbort)
       runSelections.delete(runId)
+      runUsage.delete(runId)
     }
   }
   const resetSession = async sessionId => {
+    await authorizeSession(sessionId, 'reset')
     const state = sessionStateFor(sessionId)
     state.generation++
     for (const controller of state.controllers) controller.abort(new Error('Claude Code context was reset'))
     await sessionStore.delete(sessionId)
   }
-  const startWebRun = async (sessionId, prompt) => {
+  const cancelSession = async sessionId => {
+    await authorizeSession(sessionId, 'cancel')
+    const state = sessionStateFor(sessionId)
+    state.generation++
+    for (const controller of state.controllers) controller.abort(new Error('Claude Code task cancelled'))
+  }
+  const authorizeSession = (sessionId, action) => {
     const agent = ctx.get('agents')?.get(sessionId)
-    if (!agent) throw new Error('The selected DSH Session is not live.')
+    if (!agent) throw Object.assign(new Error('The selected DSH Session is not live.'), { statusCode: 404 })
+    const snapshot = agent.session?.getSnapshot?.()
+    if (!snapshot) throw Object.assign(new Error('The selected DSH Session is not open.'), { statusCode: 409 })
+    if (snapshot.removed) throw Object.assign(new Error('The selected DSH Session has been removed.'), { statusCode: 403 })
+    if (snapshot.openState !== 'open') throw Object.assign(new Error('The selected DSH Session is not open yet.'), { statusCode: 409 })
+    if (action === 'messages' && snapshot.running) throw Object.assign(new Error('A DSH task is still running in this Session. Wait for it to finish before sending a Claude Code message.'), { statusCode: 409 })
+    return snapshot
+  }
+  const startWebRun = async (sessionId, prompt) => {
+    const snapshot = authorizeSession(sessionId, 'messages')
+    const agent = ctx.get('agents')?.get(sessionId)
     const boundary = ctx.get('agents')?.turnBoundaryOf(agent.session)
     if (boundary?.openTurnStartSeq != null) throw new Error('A DSH task is still running in this Session. Wait for it to finish before sending a Claude Code message.')
     const runId = `web-${randomUUID()}`
@@ -388,6 +442,7 @@ export async function apply(ctx, config) {
     return runId
   }
   const getChanges = async sessionId => {
+    authorizeSession(sessionId, 'changes')
     const agent = ctx.get('agents')?.get(sessionId)
     const workingDirectory = ctx.get('workingDirectory')
     if (!agent || !workingDirectory) throw new Error('The selected DSH Session is not live.')
@@ -430,7 +485,7 @@ export async function apply(ctx, config) {
     if (diff.exitCode !== 0 || staged.exitCode !== 0) return { cwd: directory, branch, files, diff: '', stagedDiff: '', error: (diff.stderr || staged.stderr).trim() || 'Git diff failed' }
     return { cwd: directory, branch, files, diff: diff.stdout.slice(0, 2 * 1024 * 1024), stagedDiff: staged.stdout.slice(0, 2 * 1024 * 1024) }
   }
-  ctx.effect(() => registerConversationRoutes(ctx, conversationStore, { startRun: startWebRun, reset: resetSession, changes: getChanges }), 'claude-code-bridge: conversation routes')
+  ctx.effect(() => registerConversationRoutes(ctx, conversationStore, { startRun: startWebRun, reset: resetSession, cancel: cancelSession, changes: getChanges, authorize: authorizeSession }), 'claude-code-bridge: conversation routes')
   if (config.runTool) {
     const tools = ctx.get('tools')
     if (tools) ctx.effect(() => tools.register(runTool((prompt, cwd, agent, signal) => runWithConversation({

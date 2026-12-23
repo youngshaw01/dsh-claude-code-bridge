@@ -41,6 +41,8 @@ test('builds an isolated Claude Code argv and environment', () => {
   assert.equal(argv[argv.indexOf('--setting-sources') + 1], '')
   assert.equal(argv[argv.indexOf('--tools') + 1], 'Read,Edit')
   assert.equal(argv[argv.indexOf('--max-turns') + 1], '5')
+  const withPrompt = claudeArgv({ command: 'claude', prefixArgs: [] }, { prompt: 'hello', modelAlias: 'dsh', permissionMode: 'acceptEdits', systemPrompt: 'Use DSH skills' })
+  assert.equal(withPrompt[withPrompt.indexOf('--append-system-prompt') + 1], 'Use DSH skills')
   const env = claudeEnvironment(state)
   assert.equal(env.ANTHROPIC_BASE_URL, state.baseURL)
   assert.equal(env.ANTHROPIC_API_KEY, state.token)

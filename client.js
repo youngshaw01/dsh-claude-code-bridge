@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
         notice: 'Notice', init: 'Initialized', reset: 'Reset context', empty: 'Select a DSH Session before opening Claude Code.',
         connecting: 'Connecting', stopped: 'Disconnected', resumed: 'Resumed saved Claude context',
         permissionNotice: 'By default, Claude Code can edit files and run Bash/Git with your current user permissions. DSH does not prompt for each tool.',
-        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal',
+        backToBottom: 'Back to latest', copy: 'Copy', copied: 'Copied', input: 'Input', output: 'Output', changes: 'Changes', terminal: 'Terminal', fullAccess: 'Full access', stop: 'Stop', placeholder: 'Message Claude Code…',
         noChanges: 'No changes yet.', turn: 'turn', turns: 'turns', model: 'Model', session: 'Session',
       },
       zh: {
@@ -27,11 +27,11 @@ window.__ModuleLoader__.load({
         notice: '提示', init: '已初始化', reset: '重置上下文', empty: '请先在 DSH 中选择一个会话，再打开 Claude Code。',
         connecting: '连接中', stopped: '已断开', resumed: '已续接保存的 Claude 上下文',
         permissionNotice: '默认情况下，Claude Code 可编辑文件并运行 Bash/Git，操作以当前用户权限执行；DSH 不逐工具审批。',
-        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端',
+        backToBottom: '回到最新', copy: '复制', copied: '已复制', input: '输入', output: '输出', changes: '变更', terminal: '终端', fullAccess: '完全权限', stop: '停止', placeholder: '给 Claude Code 发送消息…',
         noChanges: '暂无变更。', turn: '轮', turns: '轮', model: '模型', session: '会话',
       },
     }
-    const flowEventTypes = ['init', 'message_start', 'block_start', 'text_delta', 'thinking_delta', 'tool_input_delta', 'block_stop', 'message_delta', 'assistant', 'thinking', 'tool_use', 'tool_result', 'notice', 'status', 'retry', 'rate_limit', 'tool_progress', 'permission', 'control_response', 'result', 'error']
+    const flowEventTypes = ['init', 'message_start', 'block_start', 'text_delta', 'thinking_delta', 'tool_input_delta', 'block_stop', 'message_delta', 'assistant', 'thinking', 'tool_use', 'tool_result', 'notice', 'status', 'retry', 'rate_limit', 'tool_progress', 'permission', 'control_response', 'result', 'error', 'usage']
     const responseError = async (response, fallback) => {
       try { const body = await response.json(); return body.error || fallback } catch { return fallback }
     }
@@ -217,7 +217,7 @@ window.__ModuleLoader__.load({
     function EventRow({ event, items, t }) {
       if (event.type === 'init') return h('div', { style: { padding: '6px 0', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('init')} · ${event.model || ''}${event.cwd ? ` · ${event.cwd}` : ''}`)
       if (event.type === 'run_start') return h('div', { style: { padding: '10px 0 2px', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('running')}…`)
-      if (event.type === 'run_end') return h('div', { style: { padding: '6px 0', color: event.status === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('done')} · ${event.status || ''}${event.reason ? ` · ${event.reason}` : ''}`)
+      if (event.type === 'run_end') return h('div', { style: { padding: '6px 0', color: event.status === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `${t('done')} · ${event.status || ''}${event.reason ? ` · ${event.reason}` : ''}${event.usage ? ` · ↑${event.usage.inputTokens || 0} ↓${event.usage.outputTokens || 0}` : ''}`)
       if (event.type === 'result') {
         const hasText = items.some(item => item.kind === 'block' && item.block.runId === event.runId && item.block.type === 'text' && item.block.text)
         return h('div', { style: { padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
@@ -250,7 +250,90 @@ window.__ModuleLoader__.load({
       }))
     }
 
-    function ClaudeConversationView({ sessionId, useInput, inputActions, useSession, useProjection, t, sidebarRight }) {
+    function ClaudeComposer({ sessionId, useProjection, useSession, useAccess, t }) {
+      const storageKey = `dsh-claude-composer:${sessionId}`
+      const modelSelection = useProjection('modelSelection')
+      const session = useSession(state => state)
+      const canPrompt = useAccess('session/prompt')
+      const canCancel = useAccess('session/cancel')
+      const [draft, setDraft] = React.useState(() => { try { return globalThis.sessionStorage?.getItem(storageKey) || '' } catch { return '' } })
+      const [sending, setSending] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const [running, setRunning] = React.useState(false)
+      const [usage, setUsage] = React.useState(null)
+      React.useEffect(() => { try { globalThis.sessionStorage?.setItem(storageKey, draft) } catch {} }, [draft, storageKey])
+      React.useEffect(() => {
+        if (!sessionId || globalThis.location?.protocol === 'file:') return
+        if (session?.openState !== 'open') return
+        const controller = new AbortController()
+        let source
+        const base = `/api/claude-code/sessions/${encodeURIComponent(sessionId)}`
+        void (async () => {
+          try {
+            const response = await fetch(base, { credentials: 'same-origin', signal: controller.signal })
+            if (!response.ok) return
+            const snapshot = await response.json()
+            setRunning(Boolean(snapshot.running))
+            const latestUsage = [...(snapshot.events || [])].reverse().find(event => event.type === 'usage') || [...(snapshot.events || [])].reverse().find(event => event.type === 'run_end')?.usage
+            setUsage(latestUsage || null)
+          } catch {}
+          source = new globalThis.EventSource(`${base}/events`)
+          for (const type of ['run_start', 'run_end', 'usage']) source.addEventListener(type, message => {
+            try {
+              const event = JSON.parse(message.data)
+              if (event.type === 'run_start') setRunning(true)
+              if (event.type === 'run_end') { setRunning(false); if (event.usage) setUsage(event.usage) }
+              if (event.type === 'usage') setUsage(event)
+            } catch {}
+          })
+          source.addEventListener('closed', () => setRunning(false))
+        })()
+        return () => { controller.abort(); source?.close() }
+      }, [sessionId, session?.openState])
+      const send = async () => {
+        const prompt = draft.trim()
+        if (!prompt || running || sending || canPrompt === false || session?.removed === true || session?.openState !== 'open') return
+        setSending(true)
+        setError('')
+        try {
+          const response = await fetch(`/api/claude-code/sessions/${encodeURIComponent(sessionId)}/messages`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt }) })
+          if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`))
+          setDraft('')
+          setRunning(true)
+        } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) } finally { setSending(false) }
+      }
+      const reset = async () => {
+        try {
+          const response = await fetch(`/api/claude-code/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: 'POST', credentials: 'same-origin' })
+          if (!response.ok) throw new Error(await responseError(response, `HTTP ${response.status}`))
+          setRunning(false)
+        } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+      }
+      const model = modelSelection?.next
+      const blocked = canPrompt === false || session?.removed === true || session?.openState !== 'open'
+      return h('div', { style: { flex: '0 0 auto', padding: 12, borderTop: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)' } },
+        h('div', { style: { borderRadius: 14, border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-base)', padding: 10, boxShadow: '0 2px 10px rgba(0,0,0,.04)' } },
+          h('textarea', {
+            value: draft,
+            onChange: event => setDraft(event.target.value),
+            onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) { event.preventDefault(); void send() } },
+            placeholder: t('placeholder'),
+            disabled: running || sending || blocked,
+            rows: 3,
+            'aria-label': t('placeholder'),
+            style: { width: '100%', resize: 'vertical', border: 0, outline: 'none', background: 'transparent', color: 'var(--dsw-alias-label-primary)', font: '14px/22px inherit', padding: 4 },
+          }),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 } },
+            h('span', { style: { padding: '3px 8px', borderRadius: 999, background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('fullAccess')),
+            h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, model ? `${model.provider}/${model.model}${model.reasoningEffort ? ` · ${model.reasoningEffort}` : ''}` : t('model')),
+            usage ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `↑${usage.inputTokens || 0} ↓${usage.outputTokens || 0}`) : null,
+            h('span', { style: { flex: 1 } }),
+            running && canCancel !== false ? h('button', { type: 'button', onClick: reset, style: { padding: '6px 12px', borderRadius: 8, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('stop')) : null,
+            h('button', { type: 'button', onClick: () => void send(), disabled: !draft.trim() || running || sending || blocked, style: { width: 34, height: 34, borderRadius: 9, border: 0, background: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)', cursor: draft.trim() && !running && !sending && !blocked ? 'pointer' : 'not-allowed', opacity: draft.trim() && !running && !sending && !blocked ? 1 : 0.5, fontSize: 18 } }, '↑'))),
+        error ? h('div', { style: { marginTop: 6, color: 'var(--dsw-alias-state-error-primary)', fontSize: 12 } }, error) : null)
+    }
+
+    function ClaudeConversationView({ sessionId, useInput, inputActions, useSession, useProjection, t, sidebarRight, registerComposer }) {
       const input = useInput(state => state)
       const session = useSession(state => state)
       const modelSelection = useProjection('modelSelection')
@@ -266,20 +349,18 @@ window.__ModuleLoader__.load({
       const bufferRef = React.useRef([])
       const bufferBytesRef = React.useRef(0)
       const eventCountRef = React.useRef(0)
-      const draft = input?.draft || ''
-      const phase = input?.phase || 'inert'
-      const prefix = () => {
-        if (!inputActions || !inputRef.current || phase !== 'plain') return
-        if (/^\s*\/claude(?:\s|$)/u.test(inputRef.current.draft || '')) return
-        inputActions.insertText('/claude ', { start: 0, end: 0, draftRev: inputRef.current.draftRev })
-      }
-      React.useEffect(() => { prefix() }, [sessionId])
-      React.useEffect(() => { if (phase === 'plain' && !/^\s*\/claude(?:\s|$)/u.test(draft)) prefix() }, [draft, phase])
+      React.useEffect(() => {
+        const current = inputRef.current
+        if (inputActions && current && /^\s*\/claude(?:\s|$)/u.test(current.draft || '')) {
+          try { inputActions.insertText('', { start: 0, end: current.draft.match(/^\s*\/claude\s*/u)[0].length, draftRev: current.draftRev }) } catch {}
+        }
+      }, [sessionId])
       React.useEffect(() => () => {
         const current = inputRef.current
         if (!inputActions || !current || !/^\s*\/claude(?:\s|$)/u.test(current.draft || '')) return
         try { inputActions.insertText('', { start: 0, end: current.draft.match(/^\s*\/claude\s*/u)[0].length, draftRev: current.draftRev }) } catch {}
       }, [sessionId])
+      React.useLayoutEffect(() => registerComposer(sessionId), [sessionId, registerComposer])
       const flushBuffer = () => {
         if (!bufferRef.current.length) return
         const batch = bufferRef.current.splice(0)
@@ -305,6 +386,7 @@ window.__ModuleLoader__.load({
         bufferRef.current = []
         bufferBytesRef.current = 0
         if (!sessionId || globalThis.location?.protocol === 'file:') { setConnection('unavailable'); return }
+        if (session?.openState !== 'open') { setConnection('connecting'); return }
         const controller = new AbortController()
         let source
         const base = `/api/claude-code/sessions/${encodeURIComponent(sessionId)}`
@@ -342,7 +424,7 @@ window.__ModuleLoader__.load({
         }
         void start()
         return () => { controller.abort(); source?.close() }
-      }, [sessionId])
+      }, [sessionId, session?.openState])
       React.useEffect(() => { if (follow && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight }, [events, follow])
       const reset = async () => {
         try {
@@ -353,11 +435,13 @@ window.__ModuleLoader__.load({
       }
       const lastInit = [...events].reverse().find(event => event.type === 'init')
       const selectedModel = modelSelection?.next
+      const usage = [...events].reverse().find(event => event.type === 'usage') || [...events].reverse().find(event => event.type === 'run_end')?.usage
       return h('div', { style: { height: '100%', display: 'flex', flexDirection: 'column', isolation: 'isolate', background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)' } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px', borderBottom: '1px solid var(--dsw-alias-border-l1)' } },
           h('strong', { style: { fontSize: 14 } }, 'Claude Code'),
           h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, selectedModel ? `${selectedModel.provider}/${selectedModel.model}${selectedModel.reasoningEffort ? ` · ${selectedModel.reasoningEffort}` : ''}` : lastInit?.model || t('model')),
           h('span', { style: { marginLeft: 'auto', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, running ? t('running') : connection === 'live' ? t('live') : connection === 'connecting' ? t('connecting') : t('stopped')),
+          usage ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, `↑${usage.inputTokens || 0} ↓${usage.outputTokens || 0}`) : null,
           h('button', { type: 'button', onClick: () => sidebarRight?.openTab('terminal'), style: { padding: '5px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('terminal')),
           h('button', { type: 'button', onClick: () => sidebarRight?.openTab('claude-code-changes'), style: { padding: '5px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('changes')),
           h('button', { type: 'button', onClick: reset, style: { padding: '5px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', cursor: 'pointer', fontSize: 12 } }, t('reset'))),
@@ -453,12 +537,17 @@ window.__ModuleLoader__.load({
           return () => { disposeEn(); disposeZh() }
         }, 'claude-code-bridge: client locale')
         const t = ctx.locale.bind('claudeCodeBridge')
+        const registerComposer = sessionId => ctx.slots.inject('conversation.composer', () => ctx.slots.register({
+          name: 'conversation.composer',
+          priority: -100,
+          select: owner => owner.sessionId === sessionId ? ClaudeComposer : null,
+        }, props => h(ClaudeComposer, { ...props, t })))
         ctx.slots.inject('conversation.view', () => ctx.slots.register({
           name: 'conversation.view',
           id: 'claude-code',
           order: 5,
           label: t('claude'),
-        }, props => h(ClaudeConversationView, { ...props, t, sidebarRight: ctx.sidebarRight })))
+        }, props => h(ClaudeConversationView, { ...props, t, sidebarRight: ctx.sidebarRight, registerComposer })))
         const disposeChangesType = ctx.sidebarRightTabs.register({
           id: '@local/dsh-claude-code-bridge/changes',
           kind: 'claude-code-changes',

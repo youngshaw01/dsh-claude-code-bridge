@@ -24,6 +24,7 @@ async function withServer(run, options = {}) {
   const bridge = createBridgeServer({
     llm: fakeLlm(),
     resolveSelection: options.resolveSelection || (async () => ({ provider: 'step', model: 'step-5', modelInfo: {} })),
+    onUsage: options.onUsage,
     token,
     modelAlias: 'dsh',
     requestTimeoutMs: 5000,
@@ -82,6 +83,7 @@ test('serves models and token counting', async () => {
 })
 
 test('streams Anthropic SSE from DSH chunks', async () => {
+  let usage
   await withServer(async baseURL => {
     const response = await fetch(`${baseURL}/v1/messages?beta=true`, {
       method: 'POST',
@@ -97,7 +99,9 @@ test('streams Anthropic SSE from DSH chunks', async () => {
     assert.match(text, /"stop_reason":"tool_use"/)
     assert.match(text, /event: message_stop/)
     assert.equal(response.headers.get('access-control-allow-origin'), null)
-  })
+  }, { onUsage: (_runId, value) => { usage = value } })
+  assert.equal(usage.inputTokens, 12)
+  assert.equal(usage.outputTokens, 8)
 })
 
 test('returns a non-streaming Anthropic message', async () => {

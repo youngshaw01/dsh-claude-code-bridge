@@ -20,7 +20,9 @@ test('serves conversation snapshots and accepts web messages', async () => {
   }, store, {
     async startRun(sessionId, prompt) { starts.push({ sessionId, prompt }); return 'r1' },
     async reset() {},
+    async cancel() {},
     async changes(sessionId) { return { sessionId, branch: 'main', files: [], diff: '', stagedDiff: '' } },
+    async authorize() {},
   })
   const server = http.createServer((req, res) => route.handler(req, res, { principal: { kind: 'owner' } }))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -36,6 +38,8 @@ test('serves conversation snapshots and accepts web messages', async () => {
     const changes = await fetch(`${base}/changes`)
     assert.equal(changes.status, 200)
     assert.equal((await changes.json()).branch, 'main')
+    const cancel = await fetch(`${base}/cancel`, { method: 'POST' })
+    assert.equal(cancel.status, 200)
   } finally {
     await new Promise(resolve => server.close(resolve))
     await store.dispose()
