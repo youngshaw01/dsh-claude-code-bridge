@@ -260,7 +260,7 @@ node "D:\deepseek-harness\work-spoce\claude-dsh-bridge\bin\dsh-claude.mjs" -p "�
 - Claude Code 仍拥有自己的会话记录、工具执行和权限设置。请在可信目录中运行，并谨慎使用 `--dangerously-skip-permissions`。
 - 选择 Claude Code 后，任务会交给独立 CLI 进程；默认预批准 `Read/Glob/Grep/Edit/Write/Bash`，可以修改文件、运行测试和 Git 命令。操作以当前用户权限执行，DSH 不逐工具审批，也不使用 bypass permissions。
 - `claude_code_run` 的 `cwd` 必须在当前 DSH Session 工作区内；越界路径会被拒绝。
-- Claude Code 的 snapshot/SSE/messages/reset/cancel/changes 路由除 owner-only 认证外，还在 Host 侧校验 Session 存在、未删除、已打开，并拒绝运行中的 DSH turn 发起 Claude 消息。
+- Claude Code 的 snapshot/SSE/messages/reset/cancel/changes 路由除 owner-only 认证外，还在 Host 侧校验 Session Agent 仍存活，并拒绝运行中的 DSH turn 发起 Claude 消息；Client 会等待 Session 打开后再连接。
 - 工作区校验只限制子进程的 `cwd`，不是安全沙箱。预批准的 Bash 可以执行当前用户权限的任意命令，包括工作区外读取、写入、删除和输出；只在可信目录中使用。
 - 当前非交互执行不加载 user/project/local settings、MCP、hooks、skills 或 Chrome，以减少意外副作用。
 

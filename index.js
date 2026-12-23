@@ -421,12 +421,11 @@ export async function apply(ctx, config) {
   const authorizeSession = (sessionId, action) => {
     const agent = ctx.get('agents')?.get(sessionId)
     if (!agent) throw Object.assign(new Error('The selected DSH Session is not live.'), { statusCode: 404 })
-    const snapshot = agent.session?.getSnapshot?.()
-    if (!snapshot) throw Object.assign(new Error('The selected DSH Session is not open.'), { statusCode: 409 })
-    if (snapshot.removed) throw Object.assign(new Error('The selected DSH Session has been removed.'), { statusCode: 403 })
-    if (snapshot.openState !== 'open') throw Object.assign(new Error('The selected DSH Session is not open yet.'), { statusCode: 409 })
-    if (action === 'messages' && snapshot.running) throw Object.assign(new Error('A DSH task is still running in this Session. Wait for it to finish before sending a Claude Code message.'), { statusCode: 409 })
-    return snapshot
+    if (action === 'messages') {
+      const boundary = ctx.get('agents')?.turnBoundaryOf(agent.session)
+      if (boundary?.openTurnStartSeq != null) throw Object.assign(new Error('A DSH task is still running in this Session. Wait for it to finish before sending a Claude Code message.'), { statusCode: 409 })
+    }
+    return agent
   }
   const startWebRun = async (sessionId, prompt) => {
     const snapshot = authorizeSession(sessionId, 'messages')
