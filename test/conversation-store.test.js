@@ -120,3 +120,18 @@ test('normalizes a torn legacy tail before migration', async () => {
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test('records queued follow-up messages without starting a run', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'dsh-conversation-'))
+  try {
+    const store = new ConversationEventStore(directory)
+    await store.publishQueuedUser('s1', 'r2', 'follow up')
+    const snapshot = await store.snapshot('s1')
+    assert.equal(snapshot.running, false)
+    assert.equal(snapshot.events[0].type, 'queued')
+    assert.equal(snapshot.events[0].text, 'follow up')
+    await store.dispose()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
