@@ -133,6 +133,7 @@ DSH 智能体也可以直接调用 `claude_code_run` 工具：
 - **专业工具卡片**：Bash 命令与输出、Read/Search 结果、Edit/Write Diff、运行/成功/错误状态。
 - **开发工作区**：Claude Code 视图可直接打开 DSH 原生 Terminal 和 Git Changes 右侧栏，查看分支、文件状态、staged/unstaged diff。
 - **Composer 操作**：提供回到最新、完全权限/只读切换、模型切换、指令菜单、文本文件附加、对话导出和重置上下文。
+- **运行中追加**：Claude 执行时仍可输入并点击“追加”；消息会进入队列，在当前任务结束后自动按顺序执行。停止或重置会清空待执行队列。
 - **当前 composer 限制**：暂不支持图片附件、`@file` 引用和 DSH 原生 slash command 菜单；需要这些能力时请切回 DSH Chat。
 
 后续演进方向包括图片/多模态附件、持久 Runner、审批规则、Checkpoint/Worktree、MCP/Skills/Agents 图形管理和用量看板；这些尚未在本版本实现。
@@ -338,7 +339,7 @@ node "<plugin-dir>\bin\dsh-claude.mjs"
 - Claude Code 已注册为原生 Conversation View，可复用 DSH header、composer、模型选择和右侧栏。
 - Claude Code 视图已完成真实消息、同一 session 自动续接、历史重放、Markdown/工具卡片和返回 DSH Chat 的端到端验证。
 - `claude_code_run` 工具已通过真实文本和 `Read` 工具调用。
-- 37 项协议、服务器、启动器、runner、流式事件、SSE 路由、生命周期、会话存储、会话路由和工作区边界自动化测试通过。
+- 38 项协议、服务器、启动器、runner、流式事件、SSE 路由、生命周期、会话存储、会话路由和工作区边界自动化测试通过。
 - 禁用插件后运行时状态被清理，重新启用后桥接器恢复。
 - SSE 快照/历史重放已通过自动化测试；Claude Code 原生 View 实时 UI 已实测，idle `/claude` 命令卡片仍未单独实测。
 - 同一 DSH Session 的两次 `claude_code_run` 已实测续接：第一轮记住 `BLUEBERRY77`，第二轮成功返回该词，且 Claude session id 保持一致。
